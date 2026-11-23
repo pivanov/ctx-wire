@@ -83,9 +83,10 @@ lint:
 verify:
     {{go}} run ./cmd/ctx-wire verify
 
-# Scan for reachable known vulnerabilities (Go stdlib + module graph). Run as part
-# of the release gate (`just release`); kept out of `check` to keep the local
-# pre-commit loop fast and offline.
+# Scan for reachable known vulnerabilities (Go stdlib + module graph). Part of
+# `check`: a new Go stdlib advisory turns CI red with no code change, so the
+# local loop has to see it too. Needs network (vuln.go.dev); the fix is usually
+# a Go bump in go.mod's toolchain line plus both go-version pins in ci.yml.
 vuln:
     {{go}} run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
@@ -97,8 +98,9 @@ smoke:
 smoke-windows:
     pwsh -NoProfile -File scripts/smoke.ps1
 
-# Run the pre-commit validation suite
-check: fmt-check vet lint test race verify
+# Run the pre-commit validation suite (vuln last, so an offline run still
+# reports everything else first)
+check: fmt-check vet lint test race verify vuln
 
 # Run full pre-release validation (check + smoke)
 rc: check smoke
@@ -125,13 +127,10 @@ release release_version:
       exit 1
     fi
     # Release gate: verify the EXACT tree being tagged before any tag is created
-    # or pushed. check = fmt/vet/lint/test/race/verify; vuln = govulncheck
-    # (reachable-vuln scan, which otherwise runs nowhere). A failure here aborts
+    # or pushed. check = fmt/vet/lint/test/race/verify/vuln. A failure here aborts
     # under `set -e` before any tag exists, so a bad release leaves no dangling tag.
     echo "release gate: running 'just check'..." >&2
     just check
-    echo "release gate: running 'just vuln'..." >&2
-    just vuln
     if git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
       tag_commit="$(git rev-list -n 1 "$version")"
       head_commit="$(git rev-parse HEAD)"

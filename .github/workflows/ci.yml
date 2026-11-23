@@ -41,19 +41,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.11'
           check-latest: true
           cache: true
       - uses: extractions/setup-just@v2
-      # fmt-check + vet + test + race + verify (filter conformance).
+      # fmt-check + vet + lint + test + race + verify (filter conformance) +
+      # vuln (reachable-CVE scan against the Go stdlib + module graph).
       - name: Validate
         run: just check
       # Hermetic end-to-end smoke suite.
       - name: Smoke
         run: just smoke
-      # Reachable-CVE scan against the build's Go stdlib + module graph.
-      - name: Vuln scan
-        run: just vuln
 
   # Real-Windows coverage for the .cmd shim and the self-update replace path. The
   # full Go suite is not Windows-green yet (some runner tests exec sh/cat), so we
@@ -64,7 +62,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.11'
           check-latest: true
           cache: true
       # Build every package and test binary so Windows compile breakage (a

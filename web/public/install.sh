@@ -78,7 +78,9 @@ else
   fi
 fi
 
-tar -xzf "$tmp/$asset" -C "$tmp" || err "could not extract $asset"
+# --no-same-owner: as root, tar would otherwise restore the archive's owner
+# (the release build machine's uid/gid, 501:20 up to 0.1.74) and mv keeps it.
+tar --no-same-owner -xzf "$tmp/$asset" -C "$tmp" || err "could not extract $asset"
 
 bin="$tmp/ctx-wire_${version}_${os}_${arch}/ctx-wire"
 [ -f "$bin" ] || err "ctx-wire binary not found in the archive"

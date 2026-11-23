@@ -40,8 +40,8 @@ just            # list recipes
 | `just lint` | Run `staticcheck` static analysis |
 | `just verify` | Run `ctx-wire verify` through `go run` |
 | `just smoke` | Run `scripts/smoke.sh` |
-| `just vuln` | Scan for known vulnerabilities with `govulncheck` (run in CI) |
-| `just check` | Run format check, vet, lint, tests, race tests, and verify |
+| `just vuln` | Scan for known vulnerabilities with `govulncheck` (needs network) |
+| `just check` | Run format check, vet, lint, tests, race tests, verify, and vuln |
 | `just rc` | Run `just check` plus the smoke suite |
 | `just clean` | Remove the local build output |
 

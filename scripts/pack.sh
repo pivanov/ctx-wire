@@ -103,6 +103,13 @@ EOF
 fi
 
 rm -f "$ARCHIVE" "$CHECKSUM"
+# Keep build-host metadata out of the archive. Store every entry as 0:0 with no
+# names: otherwise it carries the build machine's uid/gid and username, and a
+# root extraction restores them, leaving /usr/local/bin/ctx-wire owned by 501:20.
+# Skip xattrs: macOS tags files with com.apple.provenance, and GNU tar prints
+# "Ignoring unknown extended header keyword" for it on every extraction. bsdtar
+# and GNU tar both accept these flags.
+TAR_OWNER=(--owner=0 --group=0 --numeric-owner --no-xattrs)
 if [ "$ARCHIVE_KIND" = "zip" ]; then
 	if command -v zip >/dev/null 2>&1; then
 		( cd "$DIST_DIR" && zip -q -r "$(basename "$ARCHIVE")" "$NAME" )
@@ -112,10 +119,10 @@ if [ "$ARCHIVE_KIND" = "zip" ]; then
 		ARCHIVE="$DIST_DIR/$NAME.tar.gz"
 		CHECKSUM="$ARCHIVE.sha256"
 		rm -f "$ARCHIVE" "$CHECKSUM"
-		tar -C "$DIST_DIR" -czf "$ARCHIVE" "$NAME"
+		tar "${TAR_OWNER[@]}" -C "$DIST_DIR" -czf "$ARCHIVE" "$NAME"
 	fi
 else
-	tar -C "$DIST_DIR" -czf "$ARCHIVE" "$NAME"
+	tar "${TAR_OWNER[@]}" -C "$DIST_DIR" -czf "$ARCHIVE" "$NAME"
 fi
 
 (
