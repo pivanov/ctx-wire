@@ -51,6 +51,16 @@ commands. For the config file and environment variables see
 
 The diagnostic and integration commands, in more depth.
 
+## `ctx-wire run`
+
+`run` executes the command, filters and scrubs its output, and records the
+savings. On Windows, a name that is not an executable (a PowerShell cmdlet such
+as `Get-Content`, a function, an alias or a `.ps1` script) runs through
+PowerShell instead: `pwsh` when installed, otherwise Windows PowerShell. Agents
+told to prefer `ctx-wire run` type these, so `ctx-wire run Get-Content app.ts`
+works and its output is capped and scrubbed like any other command. A name
+PowerShell does not know either still exits 127.
+
 ## `ctx-wire explain`
 
 `explain` is diagnostic only and never changes anything.

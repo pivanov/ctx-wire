@@ -91,6 +91,13 @@ func Run(ctx context.Context, reg *filter.Registry, name string, args []string) 
 		fmt.Fprintf(os.Stderr, "ctx-wire: %v\n", err)
 		return 127, nil
 	}
+	// execArgs is what the child actually gets; name+args stay what the agent
+	// typed (filter matching, bypass policy, scrubbed command, gain).
+	execArgs := args
+	if ps, psArgs, ok := powerShellFallback(name, args); ok {
+		execName, execArgs = ps, psArgs
+		ctx = withNullStdin(ctx)
+	}
 	// Record that a shim wired into us up front, before the bypass/filter branch,
 	// so the usage signal counts EVERY shim invocation. Bypassed commands return
 	// early below and would otherwise never be recorded, which would let a real
@@ -99,7 +106,7 @@ func Run(ctx context.Context, reg *filter.Registry, name string, args []string) 
 		_ = shim.RecordUse(shimName, scrub.Command(name, args))
 	}
 	if shouldBypass(name, args) {
-		return runInherited(ctx, execName, args)
+		return runInherited(ctx, execName, execArgs)
 	}
 	cmdline := commandLine(name, args)
 	scrubbedCmd := scrub.Command(name, args)
@@ -110,7 +117,7 @@ func Run(ctx context.Context, reg *filter.Registry, name string, args []string) 
 	// passthrough ceiling. Scrubbing is preserved (streamLive still wraps
 	// scrub.NewWriter); only capping is bypassed.
 	if commandpolicy.IsFullFileRead(name, args) {
-		return streamLive(ctx, execName, args, scrubbedCmd, spool, os.Stdout, os.Stderr, true)
+		return streamLive(ctx, execName, execArgs, scrubbedCmd, spool, os.Stdout, os.Stderr, true)
 	}
 
 	// Machine-readable output (git --porcelain/-z/--format) is consumed by a
@@ -124,7 +131,7 @@ func Run(ctx context.Context, reg *filter.Registry, name string, args []string) 
 	// a cap buys the agent nothing.
 	if commandpolicy.IsMachineReadable(name, args) {
 		ceilingOff := os.Getenv(shim.EnvName) != ""
-		return streamLive(ctx, execName, args, scrubbedCmd, spool, os.Stdout, os.Stderr, ceilingOff)
+		return streamLive(ctx, execName, execArgs, scrubbedCmd, spool, os.Stdout, os.Stderr, ceilingOff)
 	}
 
 	// `ctx-wire run sh -lc '<a && b; c>'` (agents type this form themselves, so
@@ -141,11 +148,11 @@ func Run(ctx context.Context, reg *filter.Registry, name string, args []string) 
 	// No filter: stream output live (line-buffered, scrubbed) so long-running
 	// commands surface progress instead of buffering until exit.
 	if matched == nil {
-		return streamLive(ctx, execName, args, scrubbedCmd, spool, os.Stdout, os.Stderr, false)
+		return streamLive(ctx, execName, execArgs, scrubbedCmd, spool, os.Stdout, os.Stderr, false)
 	}
 
 	// A filter needs the whole output, so buffer (bounded), then emit.
-	out, errOut, hint, code, err := runBuffered(ctx, reg, matched, execName, args, cmdline, scrubbedCmd, spool)
+	out, errOut, hint, code, err := runBuffered(ctx, reg, matched, execName, execArgs, cmdline, scrubbedCmd, spool)
 	if err != nil {
 		return code, err
 	}
@@ -549,11 +556,16 @@ func Capture(ctx context.Context, reg *filter.Registry, name string, args []stri
 	if err != nil {
 		return "", 127, fmt.Errorf("ctx-wire: %w", err)
 	}
+	execArgs := args
+	if ps, psArgs, ok := powerShellFallback(name, args); ok {
+		execName, execArgs = ps, psArgs
+		ctx = withNullStdin(ctx)
+	}
 	cmdline := commandLine(name, args)
 	scrubbedCmd := scrub.Command(name, args)
 	spool := tee.NewSpool(scrubbedCmd)
 	matched := reg.Find(cmdline)
-	out, errOut, hint, code, err := runBuffered(ctx, reg, matched, execName, args, cmdline, scrubbedCmd, spool)
+	out, errOut, hint, code, err := runBuffered(ctx, reg, matched, execName, execArgs, cmdline, scrubbedCmd, spool)
 	if err != nil {
 		return "", code, err
 	}
@@ -575,7 +587,7 @@ func Capture(ctx context.Context, reg *filter.Registry, name string, args []stri
 // spool and must never emit the generic wrapper-failure message for it.
 func execChild(ctx context.Context, name string, args []string, stdout, stderr io.Writer) (code int, incompleteIO bool, err error) {
 	cmd := newCommand(ctx, name, args...)
-	cmd.Stdin = os.Stdin
+	cmd.Stdin = childStdin(ctx)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	code, err = runAndExitCode(cmd)
@@ -716,7 +728,7 @@ func ClassifyBypass(name string, args []string) (bool, string) {
 
 func runInherited(ctx context.Context, name string, args []string) (int, error) {
 	cmd := newCommand(ctx, name, args...)
-	cmd.Stdin = os.Stdin
+	cmd.Stdin = childStdin(ctx)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	code, err := runAndExitCode(cmd)
