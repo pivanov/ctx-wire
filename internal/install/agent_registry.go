@@ -423,7 +423,7 @@ var agentRegistry = []agentDescriptor{
 			if err != nil {
 				return nil
 			}
-			if removeFileIfContent(path, opencodePlugin) {
+			if opencodeTemplate.remove(path) {
 				r.Removed = append(r.Removed, "opencode plugin")
 			}
 			return nil
@@ -448,7 +448,7 @@ var agentRegistry = []agentDescriptor{
 			if err != nil {
 				return nil
 			}
-			if removeFileIfContent(path, piPlugin) {
+			if piTemplate.remove(path) {
 				r.Removed = append(r.Removed, "pi extension")
 			}
 			return nil
@@ -473,7 +473,7 @@ var agentRegistry = []agentDescriptor{
 			if err != nil {
 				return nil
 			}
-			if removeFileIfContent(filepath.Join(dir, "__init__.py"), hermesPluginInit) {
+			if hermesInitTemplate.remove(filepath.Join(dir, "__init__.py")) {
 				_ = os.RemoveAll(dir)
 				r.Removed = append(r.Removed, "hermes plugin")
 			}

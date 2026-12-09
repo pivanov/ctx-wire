@@ -61,16 +61,6 @@ func (r *IntegrationUninstallReport) removeInstr(label, path string) error {
 	return nil
 }
 
-// removeFileIfContent removes path only when its content equals want (so a
-// user-owned file at the same path is left intact). Reports whether it removed.
-func removeFileIfContent(path, want string) bool {
-	data, err := os.ReadFile(path)
-	if err != nil || string(data) != want {
-		return false
-	}
-	return os.Remove(path) == nil
-}
-
 // UninstallClaude removes ctx-wire's Claude PreToolUse and PostToolUse hooks
 // (the read-ceiling spike installs a PostToolUse entry) and preserves unrelated
 // Claude settings/hooks.

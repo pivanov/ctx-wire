@@ -32,7 +32,7 @@ func PiPluginPath() (string, error) {
 // InstallPi writes the Pi extension (creating parent dirs); reports whether it
 // changed. Idempotent.
 func InstallPi(path string) (bool, error) {
-	return writePluginFile(path, piPlugin)
+	return piTemplate.install(path)
 }
 
 // HermesPluginDir returns the Hermes plugin directory,
@@ -55,27 +55,13 @@ func InstallHermes(dir string) (bool, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return false, err
 	}
-	a, err := writePluginFile(filepath.Join(dir, "__init__.py"), hermesPluginInit)
+	a, err := hermesInitTemplate.install(filepath.Join(dir, "__init__.py"))
 	if err != nil {
 		return false, err
 	}
-	b, err := writePluginFile(filepath.Join(dir, "plugin.yaml"), hermesPluginManifest)
+	b, err := hermesManifestTemplate.install(filepath.Join(dir, "plugin.yaml"))
 	if err != nil {
 		return false, err
 	}
 	return a || b, nil
-}
-
-// writePluginFile writes content to path (creating parent dirs), leaving an
-// up-to-date file untouched. Reports whether the file changed.
-func writePluginFile(path, content string) (bool, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return false, err
-	}
-	existing, err := os.ReadFile(path)
-	existed := err == nil
-	if existed && string(existing) == content {
-		return false, nil
-	}
-	return true, writeAtomic(path, []byte(content), existed)
 }

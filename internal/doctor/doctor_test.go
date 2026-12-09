@@ -377,3 +377,38 @@ func TestHookCheckAcceptsAnyConfiguredPath(t *testing.T) {
 		t.Errorf("status = %v, want Off when no path carries the hook", none.Status)
 	}
 }
+
+// TestPluginCheckFlagsOutdatedAndEditedPlugins: a host loads its plugin file as
+// is, so doctor must not call an old or hand-edited copy OK. The plugin 0.1.74
+// wrote is the real case: OpenCode 2.x refuses to load it.
+func TestPluginCheckFlagsOutdatedAndEditedPlugins(t *testing.T) {
+	isolate(t)
+	path, err := install.OpenCodePluginPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := install.InstallOpenCode(path); err != nil {
+		t.Fatal(err)
+	}
+	if c := pluginCheck("opencode", path, "ctx-wire"); c.Status != OK {
+		t.Errorf("current plugin: %v %q, want OK", c.Status, c.Detail)
+	}
+
+	old, err := os.ReadFile(filepath.Join("..", "install", "testdata", "opencode_plugin_0.1.74.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if c := pluginCheck("opencode", path, "ctx-wire"); c.Status != Warn || !strings.Contains(c.Detail, "older ctx-wire") || !strings.Contains(c.Detail, "ctx-wire init opencode") {
+		t.Errorf("0.1.74 plugin: %v %q, want Warn naming the fix", c.Status, c.Detail)
+	}
+
+	if err := os.WriteFile(path, append(old, "// tweaked by hand\n"...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if c := pluginCheck("opencode", path, "ctx-wire"); c.Status != Warn || !strings.Contains(c.Detail, "edited") {
+		t.Errorf("edited plugin: %v %q, want Warn about the edit", c.Status, c.Detail)
+	}
+}

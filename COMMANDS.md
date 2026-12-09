@@ -243,12 +243,18 @@ After an upgrade, an existing hook/plugin-only install is **not** auto-modified:
   interception; they steer the agent to use `ctx-wire run`.
 - **OpenCode, Pi, Hermes**: global plugin/extension files that call
   `ctx-wire rewrite` so shell commands are routed through ctx-wire when the host
-  agent supports that plugin surface.
+  agent supports that plugin surface. The OpenCode plugin needs OpenCode 1.3.4
+  or newer and works on both 1.x and 2.x. After a ctx-wire update, the first
+  command on the new version rewrites any of these files that still hold a
+  plugin an older ctx-wire wrote, so a plugin fix needs no re-run of `init`. A
+  file you edited is left alone; `ctx-wire doctor` flags it, and `ctx-wire
+  init <agent>` replaces it (keeping your copy as `.bak`).
 - **VS Code Copilot, Visual Studio Copilot**: an MCP server entry pointing at
   `ctx-wire mcp`.
 - **Uninstall**: `ctx-wire uninstall` removes managed shims, the local
   `~/.local/bin/ctx-wire` binary, and only ctx-wire-owned hook entries, MCP
-  server keys, instruction blocks, and the Codex agent-attribution env key
+  server keys, instruction blocks, plugin files any ctx-wire version wrote (not
+  ones you edited), and the Codex agent-attribution env key
   (skipped if you changed its value). It then purges ctx-wire's own config and
   data directories wholesale, so filters, trust records, gain logs, tee
   captures, and telemetry config/state are all removed too. Unrelated hooks, MCP

@@ -445,6 +445,14 @@ func pluginCheck(agent, path, needle string) Check {
 	case err != nil:
 		return Check{agent, Off, notInstalled}
 	case contains:
+		// The host loads this file as is, so an old copy keeps old bugs: the
+		// plugin 0.1.74 and earlier wrote does not load on OpenCode 2.x.
+		switch install.PluginFileState(agent, path) {
+		case install.PluginOutdated:
+			return Check{agent, Warn, "plugin file in " + display(path) + " is from an older ctx-wire; run `ctx-wire init " + agent + "` to update it"}
+		case install.PluginEdited:
+			return Check{agent, Warn, "plugin file in " + display(path) + " was edited, so ctx-wire updates skip it; run `ctx-wire init " + agent + "` to restore the current one"}
+		}
 		return Check{agent, OK, "plugin file present in " + display(path) + " (enable it in the agent's config; host load not verified here)"}
 	default:
 		return Check{agent, Off, notInstalled}

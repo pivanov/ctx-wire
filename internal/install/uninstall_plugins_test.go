@@ -6,38 +6,6 @@ import (
 	"testing"
 )
 
-func TestRemoveFileIfContent(t *testing.T) {
-	dir := t.TempDir()
-
-	ours := filepath.Join(dir, "ours.ts")
-	if err := os.WriteFile(ours, []byte(opencodePlugin), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if !removeFileIfContent(ours, opencodePlugin) {
-		t.Error("should remove a file whose content matches ours")
-	}
-	if _, err := os.Stat(ours); !os.IsNotExist(err) {
-		t.Error("file should be gone")
-	}
-
-	// A user-owned file at the same path (different content) is left intact.
-	user := filepath.Join(dir, "user.ts")
-	if err := os.WriteFile(user, []byte("// my own plugin\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if removeFileIfContent(user, opencodePlugin) {
-		t.Error("must not remove a file that isn't ours")
-	}
-	if _, err := os.Stat(user); err != nil {
-		t.Error("user file should still exist")
-	}
-
-	// Missing file is a no-op.
-	if removeFileIfContent(filepath.Join(dir, "nope"), opencodePlugin) {
-		t.Error("missing file should be a no-op")
-	}
-}
-
 // TestUninstallRemovesPluginsAndInstructions exercises the full Uninstall over a
 // hermetic HOME so the home-based agents (claude/codex/gemini) and plugins
 // (opencode/pi/hermes) are installed and then removed.
