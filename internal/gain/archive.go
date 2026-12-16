@@ -33,6 +33,7 @@ func (s *archiveStat) add(o archiveStat) {
 
 // gainArchive holds the totals of every rotated-out log of one log family.
 type gainArchive struct {
+	Recoveries map[string]Recovery `json:"recoveries,omitempty"`
 	// Generation increases on every rotation, so a reader can tell that the
 	// family shifted while it was being read.
 	Generation int                    `json:"generation"`
@@ -95,10 +96,25 @@ func writeArchive(logPath string, a gainArchive) error {
 
 // merge adds o's totals into a. The generation is left to the caller.
 func (a *gainArchive) merge(o gainArchive) {
+	for name, cost := range o.Recoveries {
+		a.addRecovery(name, cost)
+	}
 	a.Totals.add(o.Totals)
 	a.Programs = mergeArchiveStats(a.Programs, o.Programs)
 	a.Agents = mergeArchiveStats(a.Agents, o.Agents)
 	a.Sources = mergeArchiveStats(a.Sources, o.Sources)
+}
+
+func (a *gainArchive) addRecovery(name string, cost Recovery) {
+	if cost == (Recovery{}) {
+		return
+	}
+	if a.Recoveries == nil {
+		a.Recoveries = make(map[string]Recovery)
+	}
+	r := a.Recoveries[name]
+	r.add(cost)
+	a.Recoveries[name] = r
 }
 
 func mergeArchiveStats(dst, src map[string]archiveStat) map[string]archiveStat {
@@ -136,6 +152,7 @@ func retiredTotals(path string) (gainArchive, error) {
 		a.Programs[name] = archiveStat{st.Count, st.RawBytes, st.EmittedBytes, st.SavedBytes}
 	}
 	for name, st := range byAgent {
+		a.addRecovery(name, st.Recovery)
 		a.Agents[name] = archiveStat{st.Commands, st.RawBytes, st.EmittedBytes, st.SavedBytes}
 	}
 	for name, st := range bySource {
@@ -202,6 +219,8 @@ func (a gainArchive) addTo(sum *Summary, byProg map[string]*CommandStat, byAgent
 			byAgent[name] = cur
 		}
 		cur.Commands += st.Count
+		cur.Recovery.add(a.Recoveries[name])
+		sum.Recovery.add(a.Recoveries[name])
 		cur.RawBytes += st.RawBytes
 		cur.EmittedBytes += st.EmittedBytes
 		cur.SavedBytes += st.SavedBytes

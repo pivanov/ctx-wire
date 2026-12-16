@@ -45,10 +45,18 @@ func ParseTruncateLevel(s string) (TruncateLevel, bool) {
 
 // configuredTruncateLevel is the config.toml value, wired in by main at
 // startup (like SetUltraCompact). The CTX_WIRE_TRUNCATE env var wins over it.
-var configuredTruncateLevel = LevelDefault
+var (
+	configuredTruncateLevel = LevelDefault
+	explicitLevel           bool
+)
 
 // SetConfiguredTruncateLevel records the [output] truncate config value.
-func SetConfiguredTruncateLevel(l TruncateLevel) { configuredTruncateLevel = l }
+func SetConfiguredTruncateLevel(l TruncateLevel) { configuredTruncateLevel, explicitLevel = l, true }
+
+// AutomaticLevel is false even for an explicitly pinned "default".
+func AutomaticLevel() bool {
+	return !explicitLevel && configuredTruncateLevel == LevelDefault && os.Getenv("CTX_WIRE_TRUNCATE") == ""
+}
 
 // ResolveTruncateLevel returns the effective level for this invocation:
 // CTX_WIRE_TRUNCATE if set and valid, else the configured value. Only runners

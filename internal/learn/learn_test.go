@@ -5,9 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"ctx-wire/internal/discover"
+	"ctx-wire/internal/transcript"
 	"ctx-wire/internal/ui"
 )
 
@@ -17,7 +16,7 @@ func writeTranscript(t *testing.T, lines []string) (claudeDir, project string) {
 	t.Helper()
 	claudeDir = t.TempDir()
 	project = "/work/demo-project"
-	dir := filepath.Join(claudeDir, "projects", discover.EncodeClaudeProjectSlug(project))
+	dir := filepath.Join(claudeDir, "projects", transcript.EncodeClaudeProjectSlug(project))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -66,8 +65,10 @@ func TestParseClaudeSessionScrubsSecrets(t *testing.T) {
 		`{"type":"user","timestamp":"2026-06-01T10:00:01Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"failed: deploy --token supersecretvalue123"}]}}`,
 	}
 	claudeDir, project := writeTranscript(t, lines)
-	dir := filepath.Join(claudeDir, "projects", discover.EncodeClaudeProjectSlug(project))
-	session := parseClaudeSession(filepath.Join(dir, "session.jsonl"), time.Time{})
+	session, err := (transcript.Claude{}).Execs(transcript.Options{ClaudeDirs: []string{claudeDir}, Project: project, MaxOutput: maxOutputSample})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(session) != 1 {
 		t.Fatalf("got %d execs, want 1", len(session))
 	}

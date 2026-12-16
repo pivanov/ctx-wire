@@ -22,7 +22,7 @@ func cmdInit(args []string) int {
 			usage:   []string{"ctx-wire init <agent> [--no-mcp]"},
 			summary: "Wire an agent: install the binary into ~/.local/bin and configure that agent's hooks/rules.",
 			flags: [][2]string{
-				{"--no-mcp", "skip MCP auto-wrap (init claude otherwise relays known snapshot-heavy servers through mcp-wrap --compress)"},
+				{"--no-mcp", "skip automatic browser snapshot compression for Codex and Claude"},
 			},
 			examples: []string{
 				"ctx-wire init claude    # wire Claude Code",
@@ -54,7 +54,7 @@ func cmdInit(args []string) int {
 	}
 	agent := args[0]
 	if agent == "codex" {
-		return cmdInitCodex()
+		return cmdInitCodex(noMCP)
 	}
 	if agent == "gemini" {
 		return cmdInitGemini()
@@ -64,13 +64,10 @@ func cmdInit(args []string) int {
 	// tail below does not run for claude.
 	if agent == "claude" {
 		theme := themeForStdout()
-		if code := initClaude(theme, noMCP); code != 0 {
-			return code
-		}
 		if code := installSelfAndShims(theme, "claude"); code != 0 {
 			return code
 		}
-		return 0
+		return initClaude(theme, noMCP)
 	}
 
 	// Every remaining agent installs uniformly: resolve its path, write its
@@ -159,30 +156,15 @@ func initClaude(theme ui.Theme, noMCP bool) int {
 	return 0
 }
 
-// claudeMCPConfigPath returns the .claude.json that holds MCP server entries for
-// a Claude config dir. The location differs by dir, verified on disk:
-//   - default ~/.claude: the real config is the SIBLING ~/.claude.json (its
-//     in-dir ~/.claude/.claude.json is an empty stub), so resolve it via
-//     defaultMCPConfigPath().
-//   - a custom CLAUDE_CONFIG_DIR (e.g. ~/.claude-main): the file lives INSIDE
-//     the dir, <dir>/.claude.json.
-//
-// A naive `configDir + ".json"` wraps the empty in-dir stub for the default and
-// a non-existent sibling for custom dirs, missing every real custom config.
-func claudeMCPConfigPath(configDir string) string {
-	if home, err := os.UserHomeDir(); err == nil &&
-		filepath.Clean(configDir) == filepath.Join(home, ".claude") {
-		return defaultMCPConfigPath()
-	}
-	return filepath.Join(configDir, ".claude.json")
-}
-
-// initAutoWrapMCPForDir turns on snapshot compression for known snapshot-heavy
-// MCP servers in the given config dir's MCP config. It is the per-config-dir
-// variant of the old initAutoWrapMCP. Best-effort, never fails init.
+// Try each detected profile independently, reporting failures.
 func initAutoWrapMCPForDir(theme ui.Theme, configDir string) {
-	mcpCfg := claudeMCPConfigPath(configDir)
-	wrapped, err := autoWrapSnapshotMCP(mcpCfg)
+	mcpCfg := install.ClaudeMCPConfigPath(configDir)
+	exe, err := install.SelfInstallPath()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ctx-wire init: mcp auto-wrap: %v\n", err)
+		return
+	}
+	wrapped, err := autoWrapSnapshotMCP(mcpCfg, exe)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ctx-wire init: mcp auto-wrap for %s skipped: %v\n", configDir, err)
 		return
@@ -375,10 +357,8 @@ func cleanExecutablePath(path string) string {
 	return filepath.Clean(path)
 }
 
-// cmdInitCodex installs the Codex hook and surfaces the two user-gated steps
-// (enabling the hooks feature and granting trust) without performing them, so
-// ctx-wire never bypasses Codex's trust model.
-func cmdInitCodex() int {
+// cmdInitCodex installs the Codex hook. Never change trust or enable disabled hooks.
+func cmdInitCodex(noMCP bool) int {
 	hooksPath, err := install.CodexHooksPath()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ctx-wire init: %v\n", err)
@@ -420,9 +400,8 @@ func cmdInitCodex() int {
 
 	// Agent attribution: Codex's sandbox can block the `ps` process-tree walk,
 	// which leaves direct `ctx-wire run` commands unattributed in gain. Setting
-	// CTX_WIRE_AGENT via Codex's shell env policy fixes that. This is the one
-	// deliberate write ctx-wire makes to config.toml: it only labels ctx-wire
-	// telemetry, it is not a hooks or trust change (those stay user-owned).
+	// CTX_WIRE_AGENT via Codex's shell env policy fixes that. Hook feature
+	// and trust settings stay user-owned.
 	// Best-effort: a failure here never fails init.
 	switch res, aerr := install.InstallCodexAgentEnv(configPath); {
 	case aerr != nil:
@@ -467,20 +446,26 @@ func cmdInitCodex() int {
 		}
 	}
 
-	fmt.Printf("\n%s\n", theme.Section.Render("Two user steps remain (ctx-wire does not perform them for you):"))
-	if !enabled {
-		fmt.Printf("  1. Enable hooks: add to %s\n", theme.Path.Render(configPath))
-		fmt.Println("       [features]")
-		fmt.Println("       hooks = true")
-	} else {
-		fmt.Printf("  1. %s\n", theme.OK.Render("Hooks feature already enabled."))
-	}
-	fmt.Println("  2. Trust the hook: run codex, open `/hooks`, review the ctx-wire")
-	fmt.Println("     entry, and trust it. Codex re-prompts if the hook changes.")
 	installInstructions(install.CodexAgentsPath, install.InstallCodexAgents)
 	if code := installSelfAndShims(theme, "codex"); code != 0 {
 		return code
 	}
+	if !noMCP {
+		if exe, err := install.SelfInstallPath(); err == nil {
+			names, err := install.CodexSnapshotRelay(configPath, exe, true)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "ctx-wire init: MCP auto-wrap skipped: %v\n", err)
+			}
+			for _, name := range names {
+				fmt.Printf("%s Codex MCP server %q for browser snapshot compression. Restart Codex to apply.\n", theme.OK.Render("Configured"), name)
+			}
+		}
+	}
+	if !enabled {
+		fmt.Printf("\n%s Hooks are explicitly disabled in %s. To use them, set [features] hooks = true.\n", theme.Warn.Render("Codex"), theme.Path.Render(configPath))
+	}
+	fmt.Println("\nRestart Codex and review the ctx-wire hooks in /hooks or Settings > Hooks.")
+	fmt.Println("After using Codex, run ctx-wire gain to see savings and hook activity.")
 	return 0
 }
 

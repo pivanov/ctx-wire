@@ -66,7 +66,7 @@ func cmdUninstall(args []string) int {
 	// Revert MCP wraps BEFORE the binary is removed: a wrapped server entry
 	// launches through this executable, so leaving it would brick that server
 	// the moment the binary disappears.
-	unwrapped, err := unwrapAllCtxWireMCP("")
+	unwrapped, err := unwrapClaudeProfiles(true)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ctx-wire uninstall: mcp unwrap: %v\n", err)
 		return 1
@@ -153,6 +153,16 @@ func cmdUninstallAgent(raw string) int {
 		return 1
 	}
 	theme := themeForStdout()
+	if name == "claude" {
+		names, err := unwrapClaudeProfiles(false)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "ctx-wire uninstall claude: %v\n", err)
+			return 1
+		}
+		if len(names) > 0 {
+			fmt.Printf("%s Claude MCP launch for %s\n", theme.OK.Render("Restored"), strings.Join(names, ", "))
+		}
+	}
 	report, err := install.UninstallAgent(wd, name)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ctx-wire uninstall %s: %v\n", name, err)
@@ -167,7 +177,9 @@ func cmdUninstallAgent(raw string) int {
 		fmt.Printf("%s left custom files alone: %s\n", theme.Warn.Render("Skipped"), strings.Join(report.Skipped, ", "))
 	}
 	fmt.Println(theme.Dim.Render("binary, shims, config/data, and other agents left intact"))
-	fmt.Println(theme.Dim.Render("MCP wraps, if any, revert separately: ctx-wire mcp-wrap uninstall <server>"))
+	if name == "claude" {
+		fmt.Println(theme.Dim.Render("Manual MCP wraps can be removed with ctx-wire mcp-wrap uninstall <server>"))
+	}
 	return 0
 }
 

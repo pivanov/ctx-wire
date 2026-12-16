@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,7 +18,7 @@ import (
 )
 
 // cmdTuneDraft scaffolds a starter filter for a program from a real captured
-// Claude transcript sample. It prints to stdout by default; --write and
+// Claude or Codex transcript sample. It prints to stdout by default; --write and
 // --builtin are explicit, gated actions. It never trusts the file it writes.
 func cmdTuneDraft(args []string) int {
 	if isHelpArg(args) {
@@ -28,10 +29,9 @@ func cmdTuneDraft(args []string) int {
 			},
 			summary: "Scaffold a starter filter for <program> from a real captured sample.",
 			notes: []string{
-				"Reads a scrubbed Claude transcript sample, infers transforms, and prints a draft filter with a real test case. Prints to stdout by default; no writes.",
+				"Uses local Claude and Codex results to draft a filter with a scrubbed test case. Prints to stdout by default.",
 				"--preview also shows the before/after and the savings. --write appends to .ctx-wire/filters.toml (it does NOT trust it). --builtin writes filters/<name>.toml after confirmation.",
 				"The generated test is draft = true: trim its expected output and remove the marker, then `ctx-wire verify --project`.",
-				"Only Claude transcripts carry paired output today; Codex is a fast-follow.",
 			},
 			examples: []string{
 				"ctx-wire tune draft kubectl",
@@ -115,47 +115,53 @@ func cmdTuneDraft(args []string) int {
 		return 2
 	}
 
-	opts := transcript.Options{Since: since, ClaudeDirs: claudeConfigDirs()}
+	opts := transcript.Options{Since: since, ClaudeDirs: claudeConfigDirs(), CodexDir: codexHome()}
 	if !all {
-		if wd, err := os.Getwd(); err == nil {
-			opts.Project = wd
-		}
-	}
-	execs, err := (transcript.Claude{}).Execs(opts)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ctx-wire tune draft: %v\n", err)
-		return 1
-	}
-
-	samples := draft.SelectSamples(execs, program)
-	if cmdRe != nil {
-		kept := samples[:0]
-		for _, s := range samples {
-			if cmdRe.MatchString(s.Command) {
-				kept = append(kept, s)
-			}
-		}
-		samples = kept
-	}
-	if len(samples) == 0 {
-		fmt.Fprintf(os.Stderr, "ctx-wire tune draft: no Claude sample with output yet for %q (Codex support is a fast-follow)\n", program)
-		return 1
-	}
-	// Only draft from RAW samples: a command that already matches a filter had its
-	// transcript output reduced, so seeding from it would produce a wrong draft.
-	if reg, rerr := loadRegistry(); rerr == nil && reg != nil {
-		raw := draft.RawSamples(samples, reg)
-		if len(raw) == 0 {
-			fmt.Fprintf(os.Stderr, "ctx-wire tune draft: every captured %q sample already matches a filter, so its output is already reduced; nothing raw to draft from\n", program)
+		wd, err := os.Getwd()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "ctx-wire tune draft: cannot scope transcripts to this project: %v\n", err)
 			return 1
 		}
-		samples = raw
+		opts.Project = wd
 	}
-	if sampleN >= len(samples) {
-		fmt.Fprintf(os.Stderr, "ctx-wire tune draft: --sample %d out of range (%d available)\n", sampleN+1, len(samples))
+	reg, _ := loadRegistry()
+	var candidates []transcript.Exec
+	var matched, total int
+	transcript.WalkSessions(opts, func(session []transcript.Exec) {
+		selected := draft.SelectSamples(session, program)
+		if cmdRe != nil {
+			selected = slices.DeleteFunc(selected, func(e transcript.Exec) bool { return !cmdRe.MatchString(e.Command) })
+		}
+		matched += len(selected)
+		if reg != nil {
+			selected = draft.RawSamples(selected, reg)
+		}
+		total += len(selected)
+		// Keep only the largest N results across sessions, preserving issue
+		// order for ties. The default retains one result between files.
+		if len(selected) == 0 {
+			return
+		}
+		candidates = append(candidates, selected[:min(len(selected), sampleN+1)]...)
+		slices.SortStableFunc(candidates, func(a, b transcript.Exec) int { return len(b.Output) - len(a.Output) })
+		if len(candidates) > sampleN+1 {
+			clear(candidates[sampleN+1:])
+			candidates = candidates[:sampleN+1]
+		}
+	})
+	if matched == 0 {
+		fmt.Fprintf(os.Stderr, "ctx-wire tune draft: no Claude or Codex sample with output yet for %q\n", program)
 		return 1
 	}
-	sample := samples[sampleN]
+	if total == 0 {
+		fmt.Fprintf(os.Stderr, "ctx-wire tune draft: every captured %q sample already matches a filter, so its output is already reduced; nothing raw to draft from\n", program)
+		return 1
+	}
+	if sampleN >= total {
+		fmt.Fprintf(os.Stderr, "ctx-wire tune draft: --sample %d out of range (%d available)\n", sampleN+1, total)
+		return 1
+	}
+	sample := candidates[sampleN]
 
 	when := ""
 	if !sample.When.IsZero() {
@@ -171,7 +177,7 @@ func cmdTuneDraft(args []string) int {
 
 	theme := themeForStdout()
 	fmt.Fprintf(os.Stderr, "%s seeded from `%s` (%d sample(s) available; #%d)\n",
-		theme.Dim.Render("draft:"), sample.Command, len(samples), sampleN+1)
+		theme.Dim.Render("draft:"), sample.Command, total, sampleN+1)
 
 	if !write {
 		out, err := spec.TOML(sample.Output, expected, draft.Local)

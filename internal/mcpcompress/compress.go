@@ -24,11 +24,62 @@ func ReduceSnapshot(s string) (string, int) {
 }
 
 // chromeRoles are ARIA landmark roles that are page chrome (site header / footer):
-// the same on nearly every page, rarely the agent's actual target. Their whole
-// subtree is dropped. The raw snapshot remains recoverable if the agent needs them.
+// omit ordinary site links and decorative content. Preserve controls that
+// may be the only way to interact with the current page.
 var chromeRoles = map[string]bool{
 	"banner":      true, // page header: logo, global nav, sign-in
 	"contentinfo": true, // page footer
+}
+
+// A header can hold the only search box, account menu or active dialog.
+// Keep controls, their ancestors and their children. Unrelated navigation
+// siblings can still be removed without inventing or changing references.
+func chromeOmissions(lines []string, parse func(string) (string, string, bool)) []bool {
+	skip := make([]bool, len(lines))
+	var parents []int
+	root, keep := -1, -1
+	for i, line := range lines {
+		indent := countIndent(line)
+		if indent <= root {
+			root, keep = -1, -1
+			parents = parents[:0]
+		}
+		if keep >= 0 && indent > keep {
+			continue
+		}
+		keep = -1
+		role, _, ok := parse(line)
+		if root < 0 {
+			if !chromeRoles[role] {
+				continue
+			}
+			root = indent
+		}
+		for len(parents) > 0 && countIndent(lines[parents[len(parents)-1]]) >= indent {
+			parents = parents[:len(parents)-1]
+		}
+		if ok && control(role, line) {
+			for _, p := range parents {
+				skip[p] = false
+			}
+			// All ancestors are already visible for the next sibling.
+			parents = parents[:0]
+			keep = indent
+			continue
+		}
+		skip[i] = true
+		parents = append(parents, i)
+	}
+	return skip
+}
+
+func control(role, line string) bool {
+	switch role {
+	case "button", "textbox", "searchbox", "combobox", "dialog", "alertdialog", "checkbox",
+		"radio", "switch", "slider", "spinbutton", "listbox", "menuitem", "tab", "alert":
+		return true
+	}
+	return strings.Contains(line, " focused") || strings.Contains(line, "[active]")
 }
 
 // ReduceSnapshotText reduces a chrome-devtools accessibility-snapshot text. It
@@ -41,26 +92,19 @@ func ReduceSnapshotText(s string) (string, int) {
 	out := make([]string, 0, len(lines))
 	dropped := 0
 	parentName := map[int]string{} // indent -> accessible name of the kept node there
-	skipBelow := -1                // while >=0, drop every line deeper than this indent
-	for _, ln := range lines {
-		indent := countIndent(ln)
-		if skipBelow >= 0 {
-			if indent > skipBelow {
-				dropped++
-				continue
-			}
-			skipBelow = -1 // back to the dropped node's level or shallower
+	skip := chromeOmissions(lines, parseNode)
+	for i, ln := range lines {
+		if skip[i] {
+			dropped++
+			continue
 		}
+		indent := countIndent(ln)
 		role, name, ok := parseNode(ln)
 		if !ok {
 			out = append(out, ln) // header ("## ...") or non-node line: keep verbatim
 			continue
 		}
-		if chromeRoles[role] {
-			skipBelow = indent // drop this node's subtree
-			dropped++          // and the node line itself
-			continue
-		}
+
 		if role == "StaticText" && name != "" && name == parentName[indent-2] {
 			dropped++ // redundant: just repeats the parent's accessible name
 			continue
@@ -122,26 +166,19 @@ func ReducePlaywrightSnapshot(s string) (string, int) {
 	out := make([]string, 0, len(lines))
 	dropped := 0
 	parentName := map[int]string{} // indent -> name of the kept node there
-	skipBelow := -1                // while >=0, drop every line deeper than this indent
-	for _, ln := range lines {
-		indent := countIndent(ln)
-		if skipBelow >= 0 {
-			if indent > skipBelow {
-				dropped++
-				continue
-			}
-			skipBelow = -1
+	skip := chromeOmissions(lines, pwParse)
+	for i, ln := range lines {
+		if skip[i] {
+			dropped++
+			continue
 		}
+		indent := countIndent(ln)
 		role, name, ok := pwParse(ln)
 		if !ok {
 			out = append(out, ln) // fence, "### Page" header, "- /url:" property: keep verbatim
 			continue
 		}
-		if chromeRoles[role] {
-			skipBelow = indent // drop the banner/contentinfo subtree
-			dropped++
-			continue
-		}
+
 		if role == "text" {
 			if v := pwTextValue(ln); v != "" && v == parentName[indent-2] {
 				dropped++ // redundant text repeating the parent's accessible name

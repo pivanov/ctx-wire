@@ -69,6 +69,7 @@ func TestCmdFetchInvalidHandleExitsTwo(t *testing.T) {
 func TestCmdFetchUnknownHashExitsOne(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CTX_WIRE_TEE_DIR", dir)
+	t.Setenv("CTX_WIRE_GAIN", "0")
 	// "deadbeefdeadbeef" is 16 lowercase hex chars, valid prefix but no matching file.
 	if code := cmdFetch([]string{"deadbeefdeadbeef"}); code != 1 {
 		t.Fatalf("cmdFetch unknown hash exit = %d, want 1", code)
@@ -78,6 +79,7 @@ func TestCmdFetchUnknownHashExitsOne(t *testing.T) {
 func TestCmdFetchHappyPath(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CTX_WIRE_TEE_DIR", dir)
+	t.Setenv("CTX_WIRE_GAIN", "0")
 
 	payload := strings.Repeat("fetch content line\n", 50)
 	_, hash := spoolPayload(t, dir, "fetch-test", payload)
@@ -126,6 +128,7 @@ func TestCmdFetchIsHexPrefixHelper(t *testing.T) {
 func TestCmdFetchWritesSpoolToStdout(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CTX_WIRE_TEE_DIR", dir)
+	t.Setenv("CTX_WIRE_GAIN", "0")
 
 	payload := strings.Repeat(fmt.Sprintf("line-%d\n", 42), 50)
 	_, hash := spoolPayload(t, dir, "stdout-test", payload)
@@ -187,6 +190,7 @@ func TestParseLineRange(t *testing.T) {
 func TestCmdFetchRangedLines(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CTX_WIRE_TEE_DIR", dir)
+	t.Setenv("CTX_WIRE_GAIN", "0")
 	var sb strings.Builder
 	for i := 1; i <= 30; i++ {
 		fmt.Fprintf(&sb, "line %02d\n", i)

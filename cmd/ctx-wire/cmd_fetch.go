@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"ctx-wire/internal/agent"
+	"ctx-wire/internal/gain"
 	"ctx-wire/internal/tee"
 )
 
@@ -20,144 +22,148 @@ const minFetchPrefix = 8 // minimum hex prefix length accepted by fetch
 func cmdFetch(args []string) int {
 	if isHelpArg(args) || len(args) == 0 {
 		printHelp(os.Stdout, helpDoc{
-			usage:   []string{"ctx-wire fetch <hash> [--lines A-B]"},
+			usage:   []string{"ctx-wire fetch <hash> [--lines A-B | --match TEXT | --symbol NAME] [--context N]"},
 			summary: "Recover the full scrubbed output ctx-wire spooled for a truncated/failed command.",
 			flags: [][2]string{
+				{"--match TEXT", "find literal text in the scrubbed output, with line numbers"},
+				{"--symbol NAME", "locate declarations, including Go bodies when parseable (up to 1 MiB)"},
+				{"--context N", "include N nearby lines around each match or declaration (0-50)"},
 				{"--lines A-B", "return only lines A through B (1-based, inclusive; clamped to file length)"},
 			},
 			examples: []string{
 				"ctx-wire fetch a1b2c3d4e5f6",
 				"ctx-wire fetch a1b2c3d4e5f6 --lines 100-200",
+				"ctx-wire fetch a1b2c3d4e5f6 --match error --context 5",
+				"ctx-wire fetch a1b2c3d4e5f6 --symbol Parse",
 			},
 			notes: []string{
 				"The output is already secret-scrubbed.",
-				"Handles are evicted once the spool exceeds ~200 files or ~50 MiB; if a hash is gone, re-run the command, or re-Read the source file.",
+				"Handles expire as the local store fills (about 200 files or 50 MiB). If a handle expires, read the source or repeat a safe query only.",
 			},
 		})
 		return 0
 	}
 
-	// Parse args: first positional is the hash; --lines A-B is optional.
-	var hashArg string
-	var lineStart, lineEnd int // 0 means not set (full output)
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--lines":
-			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "ctx-wire fetch: --lines requires A-B value")
-				return 2
-			}
-			i++
-			a, b, err := parseLineRange(args[i])
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "ctx-wire fetch: --lines %q: %v\n", args[i], err)
-				return 2
-			}
-			lineStart, lineEnd = a, b
-		case strings.HasPrefix(arg, "--lines="):
-			val := strings.TrimPrefix(arg, "--lines=")
-			a, b, err := parseLineRange(val)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "ctx-wire fetch: --lines %q: %v\n", val, err)
-				return 2
-			}
-			lineStart, lineEnd = a, b
-		case strings.HasPrefix(arg, "-") && arg != "-":
-			fmt.Fprintf(os.Stderr, "ctx-wire fetch: unknown flag %q\n", arg)
-			return 2
-		default:
-			if hashArg != "" {
-				fmt.Fprintln(os.Stderr, "ctx-wire fetch: too many arguments")
-				return 2
-			}
-			hashArg = strings.ToLower(strings.TrimSpace(arg))
-		}
-	}
-
-	if hashArg == "" {
-		fmt.Fprintln(os.Stderr, "ctx-wire fetch: missing hash argument")
+	o, err := parseFetch(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "ctx-wire fetch:", err)
 		return 2
 	}
-	if !isHexPrefix(hashArg) || len(hashArg) < minFetchPrefix {
-		fmt.Fprintf(os.Stderr, "ctx-wire fetch: %q is not a valid output handle\n", hashArg)
-		return 2
-	}
-
-	path, ok := tee.Resolve(hashArg)
+	caller := agent.Current()
+	path, ok := tee.ResolveFor(o.hash, caller)
 	if !ok {
-		fmt.Fprintf(os.Stderr, "ctx-wire fetch: no spooled output for %s (it may have been evicted; re-run the command, or re-Read the source file)\n", hashArg)
-		tee.IncrFetchStats(tee.FetchStats{Miss: 1})
-		return 1
+		return fetchMiss(o.hash, caller)
+	}
+	owner, id := tee.Origin(path)
+	if owner == "" {
+		owner = caller
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		// TOCTOU: a concurrent spool's cleanup() can evict this file between
-		// Resolve and Open. Report that as an eviction (same message as a miss),
-		// not a raw I/O error, so the agent gets one consistent recovery instruction.
 		if os.IsNotExist(err) {
-			fmt.Fprintf(os.Stderr, "ctx-wire fetch: no spooled output for %s (it may have been evicted; re-run the command, or re-Read the source file)\n", hashArg)
-			tee.IncrFetchStats(tee.FetchStats{Miss: 1})
-			return 1
+			return fetchMiss(o.hash, owner)
 		}
-		fmt.Fprintf(os.Stderr, "ctx-wire fetch: %v\n", err)
-		return 1
+		return failedLookup(owner, err)
 	}
 	defer f.Close()
-
-	if lineStart == 0 {
-		// Full output.
-		n, err := io.Copy(os.Stdout, f) // file is already scrubbed
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "ctx-wire fetch: %v\n", err)
-			return 1
+	var n, lines int64
+	switch o.kind {
+	case "full":
+		n, err = io.Copy(os.Stdout, f)
+	case "range":
+		lines, n, err = emitLines(f, os.Stdout, o.start, o.end)
+		if err == nil && lines == 0 {
+			size, _ := fmt.Fprintf(os.Stderr, "ctx-wire fetch: --lines %d-%d is beyond the end of the output\n", o.start, o.end)
+			recordRecovery(owner, 0, "miss", int64(size), 0)
+			return 0
 		}
-		tee.IncrFetchStats(tee.FetchStats{Full: 1, BytesReturned: n})
-		return 0
+	default:
+		var result string
+		result, lines, err = searchSpool(f, o)
+		if err == nil && lines == 0 {
+			return failedLookup(owner, fmt.Errorf("no matches in scrubbed output"))
+		}
+		if err == nil {
+			var written int
+			written, err = io.WriteString(os.Stdout, result)
+			n = int64(written)
+		}
 	}
-
-	// Ranged output: read lines A..B (1-based inclusive).
-	linesOut, bytesOut, rc := emitLines(f, lineStart, lineEnd)
-	tee.IncrFetchStats(tee.FetchStats{Ranged: 1, BytesReturned: bytesOut, LinesReturned: linesOut})
-	return rc
+	if err != nil && n == 0 {
+		return failedLookup(owner, err)
+	}
+	recordRecovery(owner, id, o.kind, n, lines)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "ctx-wire fetch:", err)
+		return 1
+	}
+	return 0
 }
 
-// emitLines reads lines [start, end] (1-based, inclusive) from r, writing them
-// to stdout. end is clamped to the actual line count; if start > total, a note
-// is printed and nothing is emitted. Returns (linesEmitted, bytesEmitted, exitCode).
-func emitLines(r io.Reader, start, end int) (int64, int64, int) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 1<<20), 1<<20) // 1 MiB per line max
-	lineNum := 0
-	var bytesOut int64
-	var linesOut int64
-	for scanner.Scan() {
-		lineNum++
-		if lineNum < start {
-			continue
-		}
-		if lineNum > end {
-			break
-		}
-		line := scanner.Bytes()
-		// Write line with newline terminator.
-		n, err := os.Stdout.Write(append(line, '\n'))
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "ctx-wire fetch: %v\n", err)
-			return linesOut, bytesOut, 1
-		}
-		bytesOut += int64(n)
-		linesOut++
+func recordRecovery(owner string, id int64, kind string, n, lines int64) {
+	if !gain.Enabled() {
+		return
 	}
-	if err := scanner.Err(); err != nil {
-		fmt.Fprintf(os.Stderr, "ctx-wire fetch: %v\n", err)
-		return linesOut, bytesOut, 1
+	_ = gain.RecordFetch(owner, id, kind, n)
+	// Keep the all-time counter for older clients. Miss diagnostics cost
+	// context but are not bytes of recovered output.
+	stats := tee.FetchStats{BytesReturned: n, LinesReturned: lines}
+	switch kind {
+	case "full":
+		stats.Full = 1
+	case "miss":
+		stats.Miss, stats.BytesReturned = 1, 0
+	default:
+		stats.Ranged = 1
 	}
-	if start > lineNum {
-		// start is beyond the end of the file.
-		fmt.Fprintf(os.Stderr, "ctx-wire fetch: --lines %d-%d: file has only %d lines (no output)\n", start, end, lineNum)
+	tee.IncrFetchStats(stats)
+}
+
+func failedLookup(owner string, err error) int {
+	n, _ := fmt.Fprintln(os.Stderr, "ctx-wire fetch:", err)
+	recordRecovery(owner, 0, "miss", int64(n), 0)
+	return 1
+}
+
+func fetchMiss(hash, owner string) int {
+	return failedLookup(owner, fmt.Errorf("no spooled output for %s (possibly evicted, re-read the source or repeat a safe query)", hash))
+}
+
+// emitLines streams selected lines even when an earlier line is a huge
+// minified document. Preserve the existing LF-normalized range format.
+func emitLines(r io.Reader, w io.Writer, start, end int) (int64, int64, error) {
+	in := bufio.NewReaderSize(r, 32<<10)
+	var lines, n int64
+	for i := 1; i <= end; i++ {
+		partial := false
+		for {
+			part, more, err := in.ReadLine()
+			if err == io.EOF && !partial {
+				return lines, n, nil
+			}
+			if err != nil && err != io.EOF {
+				return lines, n, err
+			}
+			if i >= start {
+				if !more {
+					part = append(part, '\n')
+				}
+				written, werr := w.Write(part)
+				n += int64(written)
+				if werr != nil {
+					return lines, n, werr
+				}
+				if !more {
+					lines++
+				}
+			}
+			if !more {
+				break
+			}
+			partial = true
+		}
 	}
-	return linesOut, bytesOut, 0
+	return lines, n, nil
 }
 
 // parseLineRange parses "A-B" into (a, b) where a >= 1 and b >= a.

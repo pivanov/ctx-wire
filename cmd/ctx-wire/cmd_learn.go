@@ -9,7 +9,7 @@ import (
 	"ctx-wire/internal/learn"
 )
 
-// cmdLearn mines local Claude transcripts for repeated CLI mistakes and prints
+// cmdLearn mines local Claude and Codex transcripts for repeated CLI mistakes and prints
 // the corrections it found. With --write it also persists them to
 // .claude/rules/cli-corrections.md in the current project. It is read-only
 // against transcripts and writes nothing unless --write is given.
@@ -25,6 +25,7 @@ func cmdLearn(args []string) int {
 		return 2
 	}
 	opts.ClaudeDirs = claudeConfigDirs()
+	opts.CodexDir = codexHome()
 
 	rep, err := learn.Analyze(opts)
 	if err != nil {
@@ -98,8 +99,9 @@ func parseLearnOptions(args []string) (opts learn.Options, write bool, err error
 		}
 	}
 	if !all {
-		if wd, werr := os.Getwd(); werr == nil {
-			opts.Project = wd
+		opts.Project, err = os.Getwd()
+		if err != nil {
+			return opts, false, fmt.Errorf("cannot scope transcripts to this project: %w", err)
 		}
 	}
 	return opts, write, nil
@@ -108,7 +110,7 @@ func parseLearnOptions(args []string) (opts learn.Options, write bool, err error
 func usageLearn(out *os.File) {
 	printHelp(out, helpDoc{
 		usage:   []string{"ctx-wire learn [--since <duration|RFC3339>] [--all] [--min N] [--write]"},
-		summary: "Mine local Claude transcripts for failed->corrected commands and turn them into rule hints.",
+		summary: "Mine local Claude and Codex transcripts for failed->corrected commands and turn them into rule hints.",
 		flags: [][2]string{
 			{"--since <dur|ts>", "only consider recent transcripts"},
 			{"--all", "scan every project (default: just the current one)"},

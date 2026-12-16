@@ -63,8 +63,7 @@ func codexDir() (string, error) {
 // both PreToolUse (to rewrite the command) and PermissionRequest (to answer
 // Codex's separate permission gate for narrow allowlisted wrapped commands).
 // Idempotent; preserves existing hooks; atomic write with .bak. This does NOT
-// enable the hooks feature or grant trust: both are deliberate user steps
-// surfaced by the init command.
+// change the hooks feature flag or grant trust.
 func InstallCodexHooks(path string) (changed bool, err error) {
 	root := map[string]any{}
 	data, readErr := os.ReadFile(path)
@@ -175,24 +174,25 @@ func CodexHookInstalled(path string) bool {
 	return false
 }
 
-// CodexHooksEnabled reports whether [features] hooks = true in the config.toml
-// at path. A missing file or missing key reports false. ctx-wire never flips
-// this flag itself; enabling hooks is a user decision.
+// CodexHooksEnabled follows the current Codex default: an absent flag
+// permits hooks, while an explicit false disables them. This reads only the
+// user config. It does not infer that a particular hook is trusted or ran.
+// https://developers.openai.com/codex/hooks/
 func CodexHooksEnabled(configPath string) (bool, error) {
 	data, err := os.ReadFile(configPath)
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+		return true, nil
 	}
 	if err != nil {
 		return false, err
 	}
 	var cfg struct {
 		Features struct {
-			Hooks bool `toml:"hooks"`
+			Hooks *bool `toml:"hooks"`
 		} `toml:"features"`
 	}
 	if err := toml.Unmarshal(data, &cfg); err != nil {
 		return false, fmt.Errorf("parse %s: %w", configPath, err)
 	}
-	return cfg.Features.Hooks, nil
+	return cfg.Features.Hooks == nil || *cfg.Features.Hooks, nil
 }

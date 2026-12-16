@@ -105,3 +105,20 @@ func TestReduceIdempotent(t *testing.T) {
 		t.Errorf("reduce must be idempotent; a second pass changed the output (dropped=%d)", d2)
 	}
 }
+
+func TestSnapshotKeepsActionableHeaderControls(t *testing.T) {
+	for _, text := range []string{
+		"uid=1_1 RootWebArea\n  uid=1_2 banner\n    uid=1_3 link \"Site logo\"\n    uid=1_4 navigation\n      uid=1_5 button \"Account\"\n        uid=1_6 image \"Avatar\"\n      uid=1_7 searchbox \"Search\"\n    uid=1_8 link \"Navigation noise\"\n  uid=1_9 main",
+		"- banner [ref=e2]:\n  - link \"Site logo\" [ref=e3]\n  - navigation [ref=e4]:\n    - button \"Account\" [ref=e5]:\n      - image \"Avatar\" [ref=e6]\n    - searchbox \"Search\" [ref=e7]\n  - link \"Navigation noise\" [ref=e8]\n- main [ref=e9]",
+	} {
+		got, d := ReduceSnapshot(text)
+		if d != 2 || strings.Contains(got, "Navigation noise") || strings.Contains(got, "Site logo") {
+			t.Fatalf("dropped %d: %s", d, got)
+		}
+		for _, marker := range []string{"banner", "navigation", "Account", "Avatar", "Search", "main"} {
+			if !strings.Contains(got, marker) {
+				t.Errorf("dropped %s: %s", marker, got)
+			}
+		}
+	}
+}

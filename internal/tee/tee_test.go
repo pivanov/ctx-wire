@@ -711,3 +711,46 @@ func TestSpoolReaderRangedFetchRoundTrip(t *testing.T) {
 		t.Errorf("A > total [31,35]: got %d lines, want 0", len(got))
 	}
 }
+
+func TestResolveSameContentPrefersOriginalAgent(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(envDir, dir)
+	t.Setenv(envDisable, "1")
+	paths := map[string]string{}
+	var handle string
+	for _, owner := range []string{"claude", "codex"} {
+		s := NewSpool("sensitive-args")
+		writeAll(t, s, "same content")
+		path, ok := s.FinalizeFor(true, owner)
+		name, id := Origin(path)
+		if !ok || id <= 0 || name != owner || strings.Contains(filepath.Base(path), "sensitive") {
+			t.Fatalf("unexpected owner %q, id %d, path %q", name, id, path)
+		}
+		if handle != "" && Handle(path) != handle {
+			t.Fatal("handle changed with agent")
+		}
+		handle = Handle(path)
+		paths[owner] = path
+	}
+	for owner, path := range paths {
+		if got, ok := ResolveFor(handle, owner); !ok || got != path {
+			t.Fatalf("%s got %s want %s", owner, got, path)
+		}
+	}
+	other := filepath.Join(dir, "9999999999999999999_cw1.codex_"+handle+strings.Repeat("a", 52)+".log")
+	if err := os.WriteFile(other, []byte("ambiguous"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ResolveFor(handle, "claude"); ok {
+		t.Fatal("owner overrode ambiguity")
+	}
+	if err := os.Remove(other); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(paths["claude"], other); err != nil {
+		t.Skip(err)
+	}
+	if got, ok := ResolveFor(handle, "codex"); !ok || got != paths["codex"] {
+		t.Fatal("followed symlink", got)
+	}
+}

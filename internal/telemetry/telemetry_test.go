@@ -983,3 +983,16 @@ func TestReportImpactSendsNothingWhenStateIsReadOnly(t *testing.T) {
 		t.Fatalf("sent %d reports that could not be recorded as sent", sends)
 	}
 }
+
+func TestRecoveryIsLocalOnly(t *testing.T) {
+	s := summary(1, 1000, 200, 800, nil)
+	s.Recovery = gain.Recovery{Full: 1, Misses: 2, Bytes: 1200}
+	s.ByAgent = []gain.AgentStat{
+		{Agent: "codex", Commands: 1, RawBytes: 1000, EmittedBytes: 200, SavedBytes: 800, Recovery: gain.Recovery{Full: 1, Bytes: 1000}},
+		{Agent: "claude", Recovery: gain.Recovery{Misses: 2, Bytes: 200}},
+	}
+	got := totalsFromSummary(s)
+	if len(got.Agents) != 1 || got.Agents["codex"].BytesSaved != 800 || got.Commands != 1 || got.EmittedBytes != 200 || got.BytesSaved != 800 {
+		t.Fatal(got)
+	}
+}

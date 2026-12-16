@@ -138,6 +138,7 @@ const (
 // CompiledFilter is a parsed, regex-compiled filter ready to apply.
 type CompiledFilter struct {
 	Name         string
+	Builtin      bool // user/project transforms and limits must be left alone
 	Description  string
 	Priority     int
 	FilterStderr bool
@@ -166,6 +167,14 @@ type compiledGroupBy struct {
 
 // MaxLines exposes the absolute line cap (nil if unset).
 func (f *CompiledFilter) MaxLines() *int { return f.maxLines }
+
+// LineWidth returns the configured per-line rune cap, or zero when absent.
+func (f *CompiledFilter) LineWidth() int {
+	if f.truncateLinesAt != nil {
+		return *f.truncateLinesAt
+	}
+	return 0
+}
 
 // ReducesJSON reports whether this filter opts into reducing JSON output (so the
 // runner's content-based JSON passthrough must not override it).

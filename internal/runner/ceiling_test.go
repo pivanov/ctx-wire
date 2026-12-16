@@ -177,7 +177,7 @@ func TestCeilingSnapsToRuneBoundary(t *testing.T) {
 	if strings.TrimRight(head, "中") != "" {
 		t.Errorf("head is not whole 中 runes (split at the head cut): %q", head)
 	}
-	_, tail, _ := strings.Cut(stdout, "spooled]\n")
+	_, tail, _ := strings.Cut(stdout, "tail follows]\n")
 	if strings.TrimRight(tail, "中") != "" {
 		t.Errorf("tail is not whole 中 runes (split at the tail cut): %q", tail)
 	}

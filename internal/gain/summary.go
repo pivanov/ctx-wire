@@ -286,8 +286,16 @@ type OpportunityDecision struct {
 	Hint       string
 }
 
+type Integration struct {
+	Agent         string `json:"agent"`
+	Configuration string `json:"configuration"`
+	Traffic       string `json:"traffic"`
+}
+
 // Summary is the aggregate over all recorded entries.
 type Summary struct {
+	Integrations  []Integration
+	Recovery      Recovery
 	Commands      int
 	RawBytes      int64
 	EmittedBytes  int64
@@ -300,6 +308,7 @@ type Summary struct {
 
 // Options controls summary filtering.
 type Options struct {
+	now                 time.Time
 	Since               time.Time
 	MinOpportunityBytes int64
 	Agent               string // when set, keep only this invoking agent's entries
@@ -326,6 +335,9 @@ func Summarize() (*Summary, error) {
 
 // SummarizeWithOptions reads the JSONL log and aggregates it with filters.
 func SummarizeWithOptions(opts Options) (*Summary, error) {
+	if opts.now.IsZero() {
+		opts.now = time.Now()
+	}
 	if opts.MinOpportunityBytes <= 0 {
 		opts.MinOpportunityBytes = defaultMinOpportunityBytes
 	}
@@ -454,7 +466,21 @@ func summarizePath(path string, opts Options, sum *Summary, byProg map[string]*C
 			return
 		}
 		prog := programName(e.Command)
-		if prog == "ctx-wire" {
+		if prog == "ctx-wire" && e.Fetch == "" {
+			return
+		}
+		ast := byAgent[e.Agent]
+		if ast == nil {
+			ast = &AgentStat{Agent: e.Agent}
+			byAgent[e.Agent] = ast
+		}
+		if byOpp != nil {
+			ast.Activity.observe(e, opts.now)
+		}
+		if e.Fetch != "" {
+			r := e.recovery()
+			sum.Recovery.add(r)
+			ast.Recovery.add(r)
 			return
 		}
 		sum.Commands++
@@ -472,11 +498,6 @@ func summarizePath(path string, opts Options, sum *Summary, byProg map[string]*C
 		st.EmittedBytes += int64(e.EmittedBytes)
 		st.SavedBytes += int64(e.SavedBytes)
 
-		ast := byAgent[e.Agent]
-		if ast == nil {
-			ast = &AgentStat{Agent: e.Agent}
-			byAgent[e.Agent] = ast
-		}
 		ast.Commands++
 		ast.RawBytes += int64(e.RawBytes)
 		ast.EmittedBytes += int64(e.EmittedBytes)

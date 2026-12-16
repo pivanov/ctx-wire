@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"ctx-wire/internal/filter"
+	"ctx-wire/internal/transcript"
 )
 
 func mustReg(t *testing.T) *filter.Registry {
@@ -266,11 +267,11 @@ func TestCodexWorkdirScoping(t *testing.T) {
 }
 
 func TestCodexArgvForm(t *testing.T) {
-	cmd, wd := codexCommand(`{"command":["bash","-lc","git status"],"workdir":"/p"}`)
+	cmd, wd := transcript.CodexCommand(`{"command":["bash","-lc","git status"],"workdir":"/p"}`)
 	if cmd != "git status" || wd != "/p" {
 		t.Fatalf("argv form: cmd=%q wd=%q", cmd, wd)
 	}
-	cmd2, _ := codexCommand(`{"cmd":"ls -la","workdir":"/p"}`)
+	cmd2, _ := transcript.CodexCommand(`{"cmd":"ls -la","workdir":"/p"}`)
 	if cmd2 != "ls -la" {
 		t.Fatalf("cmd form: %q", cmd2)
 	}

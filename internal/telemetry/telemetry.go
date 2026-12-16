@@ -462,6 +462,9 @@ func totalsFromSummary(summary *gain.Summary) Totals {
 		})
 	}
 	for _, a := range summary.ByAgent {
+		if a.Commands == 0 {
+			continue
+		} // Local recovery-only events are not agent usage reports.
 		name := safeAgentName(a.Agent)
 		if name == "" {
 			continue // unattributed: counted in scalar totals, no agent bucket

@@ -36,6 +36,7 @@ cw() {
 		CLAUDE_CONFIG_DIR="$HOMEDIR/.claude" \
 		CODEX_HOME="$HOMEDIR/.codex" \
 		GEMINI_HOME="$HOMEDIR/.gemini" \
+		CTX_WIRE_NO_AUTOUPDATE=1 \
 		CTX_WIRE_TELEMETRY_URL="http://127.0.0.1:9/ctx-wire-smoke" \
 		CTX_WIRE_GAIN_FILE="$WORK/gain.jsonl" \
 		CTX_WIRE_TEE_DIR="$WORK/tee" \
@@ -60,7 +61,7 @@ else
 	echo "build failed; aborting"
 	exit 1
 fi
-if "$BIN" version | grep -q "$VER"; then ok "version reports $VER"; else bad "version metadata"; fi
+if cw version | grep -q "$VER"; then ok "version reports $VER"; else bad "version metadata"; fi
 
 step "verify (filter conformance)"
 if cw verify | grep -q "0 failed"; then ok "ctx-wire verify"; else bad "ctx-wire verify"; fi
@@ -155,8 +156,33 @@ file_has "$HOMEDIR/.claude/settings.json" "ctx-wire hook claude" "init claude"
 if [ -x "$HOMEDIR/.local/bin/git" ] && grep -q "ctx-wire shim v1" "$HOMEDIR/.local/bin/git"; then ok "init claude keeps existing shims"; else bad "init claude keeps existing shims"; fi
 cw init cursor >/dev/null
 file_has "$HOMEDIR/.cursor/hooks.json" "ctx-wire hook cursor" "init cursor"
+mkdir -p "$HOMEDIR/.codex"
+printf '%s\n' '[mcp_servers.chrome]' 'command = "npx"' 'args = ["chrome-devtools-mcp@latest"]' > "$HOMEDIR/.codex/config.toml"
+cw init codex --no-mcp >/dev/null
+file_lacks "$HOMEDIR/.codex/config.toml" "mcp-wrap" "init codex honors --no-mcp"
 cw init codex >/dev/null
 file_has "$HOMEDIR/.codex/hooks.json" "ctx-wire hook codex" "init codex"
+file_has "$HOMEDIR/.codex/config.toml" "--agent=codex" "init codex wraps a local browser server"
+file_has "$HOMEDIR/.codex/AGENTS.md" "--symbol" "codex recovery guidance"
+file_has "$HOMEDIR/.claude/CLAUDE.md" "--symbol" "claude recovery guidance"
+# A real command through both agents, with the same content-addressed handle.
+# A targeted fetch must be charged to the appropriate agent in each case.
+awk 'BEGIN {print "package demo";for(i=0;i<200;i++) print "// long source file"; print "func Hidden() {}"}' > "$WORK/read.go"
+for agent in codex claude; do
+	body="$(cw run --agent "$agent" cat "$WORK/read.go" 2>&1)"
+	handle="$(printf '%s\n' "$body" | sed -n 's/.*ctx-wire fetch \([a-f0-9]*\) .*/\1/p')"
+	if [[ "$body" = *202:Hidden* ]] && [ -n "$handle" ] && [ "$(CTX_WIRE_AGENT="$agent" cw fetch "$handle" --symbol Hidden)" = "202: func Hidden() {}" ]; then
+		ok "$agent source outline and targeted recovery"
+	else
+		bad "$agent source outline and targeted recovery"
+	fi
+	report="$(cw gain --agent "$agent" --json)"
+	if [[ "$report" = *'"net_saved_bytes":'* && "$report" = *'"targeted": 1'* && "$report" = *'"configuration": "configured"'* ]]; then
+		ok "$agent net gain and hook status"
+	else
+		bad "$agent net gain and hook status"
+	fi
+done
 cw init gemini >/dev/null
 file_has "$HOMEDIR/.gemini/settings.json" "ctx-wire-hook-gemini.sh" "init gemini settings"
 file_has "$HOMEDIR/.gemini/hooks/ctx-wire-hook-gemini.sh" "ctx-wire hook gemini" "init gemini hook"
@@ -192,6 +218,8 @@ if [ ! -e "$HOMEDIR/.local/bin/git" ]; then ok "uninstall shims"; else bad "unin
 file_lacks "$HOMEDIR/.claude/settings.json" "ctx-wire" "uninstall claude hook"
 file_lacks "$HOMEDIR/.cursor/hooks.json" "ctx-wire" "uninstall cursor hook"
 file_lacks "$HOMEDIR/.codex/hooks.json" "ctx-wire" "uninstall codex hook"
+file_lacks "$HOMEDIR/.codex/config.toml" "mcp-wrap" "uninstall restores Codex MCP launch"
+file_has "$HOMEDIR/.codex/config.toml" 'command = "npx"' "uninstall retains original browser server"
 file_lacks "$HOMEDIR/.gemini/settings.json" "ctx-wire" "uninstall gemini settings"
 if [ ! -e "$HOMEDIR/.gemini/hooks/ctx-wire-hook-gemini.sh" ]; then ok "uninstall gemini hook"; else bad "uninstall gemini hook"; fi
 file_lacks "$WORK/.clinerules" "ctx-wire" "uninstall cline rules"

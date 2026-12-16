@@ -69,6 +69,11 @@ type Entry struct {
 	EmittedBytes int    `json:"emitted_bytes"`
 	SavedBytes   int    `json:"saved_bytes"`
 	ExitCode     int    `json:"exit_code"`
+	// Offer links a recovery to the timestamp of a local spool. Never log the
+	// handle, path, search pattern or output for a fetch.
+	Offer    int64  `json:"offer,omitempty"`
+	Fetch    string `json:"fetch,omitempty"`
+	Adaptive bool   `json:"adaptive,omitempty"`
 }
 
 func gainPath() (string, error) {
@@ -211,7 +216,9 @@ func readEntries(path string) ([]Entry, error) {
 		if err := json.Unmarshal(line, &e); err != nil {
 			return
 		}
-		entries = append(entries, e)
+		if e.Fetch == "" {
+			entries = append(entries, e)
+		}
 	}); err != nil {
 		return nil, err
 	}
@@ -240,37 +247,49 @@ func RecordMCP(command, filterName, mode, agentName string, rawBytes, emittedByt
 // "" when unattributed). source is how ctx-wire was reached ("hook" | "shim" |
 // "run" | "mcp"), so entry-point savings can be compared.
 func RecordWithMeta(command, filterName, mode, agentName, source string, rawBytes, emittedBytes, exitCode int) error {
+	return RecordOutput(Entry{Command: command, Filter: filterName, Mode: mode, Agent: agentName,
+		Source: source, RawBytes: rawBytes, EmittedBytes: emittedBytes, ExitCode: exitCode})
+}
+
+// RecordOutput is the single scrub and accounting boundary for command results.
+func RecordOutput(e Entry) error {
 	if !Enabled() {
 		return nil
 	}
+	// A synthetic on_empty message can make emitted exceed raw; never record
+	// negative savings.
+	e.SavedBytes = max(e.RawBytes-e.EmittedBytes, 0)
+	cmd, ok1 := scrubFailClosed(e.Command)
+	fname, ok2 := scrubFailClosed(e.Filter)
+	md, ok3 := scrubFailClosed(e.Mode)
+	if !ok1 || !ok2 || !ok3 {
+		return fmt.Errorf("gain: scrub failed closed, entry withheld")
+	}
+	e.Command, e.Filter, e.Mode = truncateCommandSample(cmd), fname, md
+	e.Fetch = ""
+	return appendEntry(e)
+}
+
+// RecordFetch records a cost, never another command or a telemetry event.
+func RecordFetch(owner string, offer int64, kind string, n int64) error {
+	if !Enabled() {
+		return nil
+	}
+	switch kind {
+	case "full", "range", "match", "symbol", "miss":
+	default:
+		return fmt.Errorf("unknown fetch kind")
+	}
+	return appendEntry(Entry{Command: "ctx-wire fetch", Agent: owner, Offer: offer, Fetch: kind, EmittedBytes: int(n)})
+}
+
+func appendEntry(e Entry) error {
 	path, err := gainPath()
 	if err != nil {
 		return err
 	}
-	// A synthetic on_empty message can make emitted exceed raw; never record
-	// negative savings.
-	saved := rawBytes - emittedBytes
-	if saved < 0 {
-		saved = 0
-	}
-	cmd, ok1 := scrubFailClosed(command)
-	fname, ok2 := scrubFailClosed(filterName)
-	md, ok3 := scrubFailClosed(mode)
-	if !ok1 || !ok2 || !ok3 {
-		return fmt.Errorf("gain: scrub failed closed, entry withheld")
-	}
-	line, err := json.Marshal(Entry{
-		TS:           time.Now().UTC().Format(time.RFC3339),
-		Command:      truncateCommandSample(cmd),
-		Filter:       fname,
-		Mode:         md,
-		Agent:        agentName,
-		Source:       source,
-		RawBytes:     rawBytes,
-		EmittedBytes: emittedBytes,
-		SavedBytes:   saved,
-		ExitCode:     exitCode,
-	})
+	e.TS = time.Now().UTC().Format(time.RFC3339)
+	line, err := json.Marshal(e)
 	if err != nil {
 		return err
 	}

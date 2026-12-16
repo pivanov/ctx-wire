@@ -56,9 +56,14 @@ func TestScaledCap(t *testing.T) {
 }
 
 func TestResolveTruncateLevelPrecedence(t *testing.T) {
-	t.Cleanup(func() { SetConfiguredTruncateLevel(LevelDefault) })
+	prev, pinned := configuredTruncateLevel, explicitLevel
+	t.Cleanup(func() { configuredTruncateLevel, explicitLevel = prev, pinned })
 
 	t.Setenv("CTX_WIRE_TRUNCATE", "")
+	SetConfiguredTruncateLevel(LevelDefault)
+	if AutomaticLevel() {
+		t.Fatal("pinned default must take precedence over adaptation")
+	}
 	SetConfiguredTruncateLevel(LevelLight)
 	if got := ResolveTruncateLevel(); got != LevelLight {
 		t.Errorf("config value should apply, got %v", got)

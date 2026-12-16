@@ -10,19 +10,19 @@ commands. For the config file and environment variables see
 | Command | What it does |
 |---|---|
 | `ctx-wire run [--agent <name>] <cmd> [args]` | Execute a command and filter/scrub its output; `--agent` overrides process-tree attribution |
-| `ctx-wire fetch <hash> [--lines A-B]` | Recover the full scrubbed output spooled for a truncated or failed command (the `[full output: ctx-wire fetch <hash>]` handle); `--lines A-B` returns just that 1-based, inclusive line range |
+| `ctx-wire fetch <hash>` | Recover scrubbed output in full or use `--lines A-B`, `--match TEXT` or `--symbol NAME` |
 | `ctx-wire mcp` | Serve `run_command` and `read_file` filtering tools over MCP (stdio) |
 | `ctx-wire mcp-wrap [--compress] -- <server>` | Transparently relay a stdio MCP server and measure per-tool token cost; `--compress` also reduces verbose accessibility snapshots (chrome-devtools, Playwright), spooling the raw result locally |
 | `ctx-wire mcp-wrap install [--compress] [--config PATH] \| uninstall [--config PATH] <server>` | Wrap (or revert) a server in your MCP config so its tool output is measured (and with `--compress`, reduced); backs up the config, needs an agent restart |
 | `ctx-wire hook <agent>` | Run as an agent pre-tool hook (reads JSON on stdin) |
 | `ctx-wire rewrite [--shell bash\|powershell] <line>` | Print the rewritten form of a shell command line (`--shell powershell` wraps only simple external commands, never cmdlets or aliases) |
-| `ctx-wire init <agent> [--no-mcp]` | Install the binary into `~/.local/bin` and wire an agent (claude, cursor, codex, gemini, cline, windsurf, kilocode, antigravity, opencode, pi, hermes, copilot, vscode, visualstudio). Adds PATH shims only for steering-only agents; hook/plugin-capable agents are covered by their hook/plugin. `init claude` also relays known snapshot-heavy MCP servers (chrome-devtools, Playwright) through `mcp-wrap --compress`, printing each change; skip with `--no-mcp`, revert per server with `mcp-wrap uninstall`, and `ctx-wire uninstall` reverts all wraps. On `init claude` the native-Read ceiling is wired on by default (large unranged Reads reshaped to head+tail, recoverable via `ctx-wire fetch`); opt a machine out with `read_ceiling = "off"` (see CONFIGURATION.md) |
+| `ctx-wire init <agent> [--no-mcp]` | Install the binary into `~/.local/bin` and wire an agent (claude, cursor, codex, gemini, cline, windsurf, kilocode, antigravity, opencode, pi, hermes, copilot, vscode, visualstudio). Adds PATH shims only for steering-only agents; hook/plugin-capable agents are covered by their hook/plugin. Codex and Claude also compress supported local browser MCP snapshots. Use `--no-mcp` to skip this step |
 | `ctx-wire shims [status\|install\|uninstall]` | Manage the optional default PATH shims: inspect them, opt in on a hook/plugin-capable agent, or remove them if they slow shell startup. `uninstall` removes only ctx-wire-managed shim files |
 | `ctx-wire update [--check]` | Upgrade to the latest release (checksum-verified, atomic, with rollback); `--check` only reports |
-| `ctx-wire uninstall [<agent>]` | With no argument, removes all ctx-wire wiring (binary, managed shims, every agent's hook/config entries). With an `<agent>` (claude, codex, cursor, ...), removes only that agent's hooks/instructions and leaves the binary, shims, and other agents intact |
+| `ctx-wire uninstall [<agent>]` | With no argument, removes all ctx-wire wiring (binary, managed shims, every agent's hook/config entries). With an `<agent>` (claude, codex, cursor, ...), removes that agent's hooks, instructions and managed browser relays and leaves the binary, shims, and other agents intact |
 | `ctx-wire trust` | Approve this project's `.ctx-wire/filters.toml` by hash |
 | `ctx-wire untrust` | Revoke trust for this project's `.ctx-wire/filters.toml` |
-| `ctx-wire gain` | Report all-time token savings, with per-program, per-source, and per-agent breakdowns |
+| `ctx-wire gain` | Show net savings after fetches, recent hook activity, and per-agent trends |
 | `ctx-wire gain --since 1h` | Report only recent savings |
 | `ctx-wire gain --history [--top N] [--agent <name>]` | Recent commands (time, invoking agent, savings, full command), newest last |
 | `ctx-wire gain --agent <name>` | Keep only one invoking agent's commands; composes with any view (e.g. `--history`, `--daily`) |
@@ -35,7 +35,7 @@ commands. For the config file and environment variables see
 | `ctx-wire inspect [n] \| --list` | Show raw-vs-filtered for a recent command, so you can audit what was removed (needs `[retention]`) |
 | `ctx-wire tune [--since 24h] [--top N]` | Higher-level filter improvement report from gain data (read-only) |
 | `ctx-wire discover [--since 24h] [--top N] [--all]` | Find agent commands (Claude/Codex transcripts) that escaped ctx-wire (read-only) |
-| `ctx-wire learn [--since D] [--all] [--min N] [--write]` | Mine Claude transcripts for failed->corrected commands; `--write` saves `.claude/rules/cli-corrections.md` |
+| `ctx-wire learn [--since D] [--all] [--min N] [--write]` | Find corrected commands in local Claude and Codex transcripts. `--write` saves `.claude/rules/cli-corrections.md` |
 | `ctx-wire session [--since 24h] [--top N] [--all]` | Per-session ctx-wire adoption across agent transcripts (read-only). Claude sessions also show built-in Read/Grep tool counts and read-before-edit refusals, the traffic that bypasses ctx-wire entirely |
 | `ctx-wire tune preview` | Dry-run the sanitized bundle contents without writing files |
 | `ctx-wire tune bundle [--out PATH]` | Write a sanitized tune bundle archive for manual sharing |
@@ -60,6 +60,43 @@ PowerShell instead: `pwsh` when installed, otherwise Windows PowerShell. Agents
 told to prefer `ctx-wire run` type these, so `ctx-wire run Get-Content app.ts`
 works and its output is capped and scrubbed like any other command. A name
 PowerShell does not know either still exits 127.
+
+## `ctx-wire gain`
+
+The summary shows how much output actually stayed out of context. **Net saved**
+is raw bytes minus emitted bytes (including recovery hints) and fetch costs
+in the selected history, including lookup misses. A negative result means the extra output cost more
+than filtering saved. Token counts are estimates at four bytes per token.
+
+For each agent, compare the last seven days with the previous seven. These
+columns use retained records within the selected history. A dash means there
+is no raw output for that period. Hook configuration and recorded hook use
+appear separately. A configured hook may still need review in the agent.
+
+The JSON summary adds `net_saved_bytes`, `net_saved_tokens`, `net_savings_pct`, `recovery`, and
+`integrations`. Each agent has net totals and recent `activity`. Existing
+`saved_bytes`, `saved_tokens`, period views, quota, program and source totals
+remain gross. Older records cannot account for every hint and fetch.
+
+## `ctx-wire fetch`
+
+Use the handle from a truncated result, including a large Claude Read, to
+recover part of the scrubbed output without repeating the command.
+
+```sh
+ctx-wire fetch a1b2c3d4e5f6 --lines 161-190
+ctx-wire fetch a1b2c3d4e5f6 --match "unknown option" --context 3
+ctx-wire fetch a1b2c3d4e5f6 --symbol Parse
+```
+
+Line ranges are one-based and inclusive. Text matching is literal and
+case-sensitive. Symbol lookup returns complete parsed Go declarations
+when possible and declaration lines for common Python, JS/TS, Rust, Java and
+C# forms. It indexes up to 1 MiB and 30,000 newlines. Use `--match` on
+larger logs. Both searches accept `--context 0` through `--context 50`,
+merge overlapping ranges and limit results to 160 lines or 32 KiB.
+Omit all options to stream the full scrubbed copy. Handles expire as the
+local store fills. Avoid rerunning a command that changed state.
 
 ## `ctx-wire explain`
 
@@ -138,7 +175,7 @@ first on `PATH`, whether any shim captures have been recorded, which agent
 hooks/rules are installed (Claude, Cursor, Codex, Gemini, Cline, Windsurf,
 Kilo Code, Antigravity, OpenCode, Pi, Hermes, Copilot, plus Codex's
 hooks-feature flag), whether MCP config exists for VS Code / Visual Studio,
-which Claude MCP servers are relayed through `mcp-wrap` (warning when a wrap
+which Claude and Codex MCP servers are relayed through `mcp-wrap` (warning when a wrap
 points at a stale ctx-wire path that would break the server if it disappears),
 whether the gain and tee directories are writable (with the sandbox fallback),
 and the project filter trust state. It prints counts only by default; pass
@@ -207,8 +244,14 @@ After an upgrade, an existing hook/plugin-only install is **not** auto-modified:
   for the commands it wraps, so nested pipelines and helpers under a wrapped
   command stay raw.
 - **Claude Code, Cursor, Codex, Gemini CLI**: transparent command rewrite via a
-  pre-tool hook. Codex additionally requires you to enable its hooks feature and
-  trust the hook (the command prints the exact steps; it never bypasses trust).
+  pre-tool hook. Review the hook in [Codex](https://developers.openai.com/codex/hooks/)
+  using `/hooks` or Settings → Hooks. Explicitly disabled hooks stay disabled.
+  Both Codex and Claude automatically relay recognized local Playwright and
+  Chrome DevTools stdio servers through `mcp-wrap --compress`. For Codex this
+  covers standard `[mcp_servers.NAME]` tables. Remote and disabled entries
+  are left alone. Restart the agent to apply changes. Use `--no-mcp` during
+  init to skip wrapping, or `ctx-wire uninstall <agent>` to remove that
+  agent's managed integration.
   For Codex, `init` also sets `CTX_WIRE_AGENT = "codex"` in
   `shell_environment_policy.set` in `~/.codex/config.toml`, so `gain` attributes
   direct `ctx-wire run` commands even when the Codex sandbox blocks the
@@ -284,9 +327,8 @@ Commands that can hide important detail, such as `cat` and `git diff`, are
 capped in the agent-facing output and keep a scrubbed full-output spool when a
 cap is hit.
 
-When a cap or failure spools one, the agent-facing output ends with a
-`[full output: ctx-wire fetch <hash>]` hint; running `ctx-wire fetch <hash>`
-streams the full scrubbed copy back. The hash addresses the spool by the
+When recovery is available, the hint includes a `ctx-wire fetch <hash>`
+command, sometimes with a line range for just the unseen remainder. The hash addresses the spool by the
 sha256 of its scrubbed contents, so the handle is stable.
 
 Recovery spools normally live under the local data directory. If an agent

@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"ctx-wire/internal/commandpolicy"
+	"ctx-wire/internal/gain"
 )
 
 func bigText(n int) string {
@@ -19,13 +22,14 @@ func bigText(n int) string {
 }
 
 func TestCeilingText(t *testing.T) {
-	if _, changed := ceilingText("a\nb\nc", "ctx-wire fetch deadbeef"); changed {
+	if prepareReadPreview("a\nb\nc", ceilHeadLines, ceilTailLines) != nil {
 		t.Fatal("short text should not be ceilinged")
 	}
-	out, changed := ceilingText(bigText(300), "ctx-wire fetch deadbeef")
-	if !changed {
+	preview := prepareReadPreview(bigText(300), ceilHeadLines, ceilTailLines)
+	if preview == nil {
 		t.Fatal("300-line text should be ceilinged")
 	}
+	out := preview("ctx-wire fetch deadbeef")
 	if !strings.Contains(out, "ctx-wire read-ceiling:") {
 		t.Fatalf("missing marker: %q", out[:80])
 	}
@@ -222,3 +226,44 @@ func TestClaudePostToolUse_FailClosedEmitsNothing(t *testing.T) {
 		t.Fatalf("fail-closed should emit nothing, got %d bytes: %s", buf.Len(), buf.String())
 	}
 }
+
+func TestReadRecoveryRespectsExplicitInputs(t *testing.T) {
+	t.Setenv("CTX_WIRE_TEE_DIR", t.TempDir())
+	t.Setenv("CTX_WIRE_READ_CEILING", "on")
+	t.Setenv("CTX_WIRE_GAIN_FILE", filepath.Join(t.TempDir(), "gain.jsonl"))
+	t.Setenv("CTX_WIRE_GAIN", "1")
+	commandpolicy.SetFullFiles([]string{"*.always"})
+	t.Cleanup(func() { commandpolicy.SetFullFiles(nil) })
+	src := "package p\n// " + sampleRecovery + "\n" + strings.Repeat("// noise\n", 150) + "func Hidden() {}\n" + strings.Repeat("// last\n", 100)
+	for _, input := range []string{
+		`{"file_path":"x.go","offset":0}`, `{"file_path":"x.go","limit":200}`,
+		`{"file_path":"AGENTS.md"}`, `{"file_path":"x.always"}`,
+	} {
+		in := postPayload(t, src)
+		in.ToolInput = json.RawMessage(input)
+		var buf bytes.Buffer
+		if err := claudePostToolUse(in, &buf); err != nil || buf.Len() != 0 {
+			t.Fatalf("rewrote %s: %v", input, err)
+		}
+	}
+	var buf bytes.Buffer
+	image := postPayload(t, map[string]any{"type": "image", "content": src})
+	if err := claudePostToolUse(image, &buf); err != nil || buf.Len() != 0 {
+		t.Fatal("rewrote non-text payload")
+	}
+	in := postPayload(t, map[string]any{"type": "text", "file": map[string]any{"content": src, "filePath": "x.go"}})
+	if err := claudePostToolUse(in, errWriter{}); err == nil {
+		t.Fatal("ignored write failure")
+	}
+	if err := claudePostToolUse(in, &buf); err != nil || !strings.Contains(buf.String(), "153:Hidden") || !strings.Contains(buf.String(), "// "+sampleRecovery) {
+		t.Fatalf("%v %s", err, buf.String())
+	}
+	es, err := gain.Entries(gain.Options{})
+	if err != nil || len(es) != 1 || es[0].Offer == 0 || es[0].Agent != "claude" || es[0].Source != "hook" {
+		t.Fatalf("bad gain rows %v %v", es, err)
+	}
+}
+
+type errWriter struct{}
+
+func (errWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }

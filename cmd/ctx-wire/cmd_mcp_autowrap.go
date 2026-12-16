@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"ctx-wire/internal/install"
 )
 
 // Auto-wrap: `ctx-wire init claude` puts the mcp-wrap --compress relay in front
@@ -16,56 +19,27 @@ import (
 // every stdio server. The change is printed (never silent), `--no-mcp` skips
 // it, and `ctx-wire uninstall` reverts every wrap.
 
-// snapshotHeavyMCPMarkers identify the servers whose tool output the
-// mcpcompress reducers positively handle (chrome-devtools take_snapshot and
-// Playwright browser_snapshot). A server matches when its command or any arg
-// contains a marker.
-var snapshotHeavyMCPMarkers = []string{"chrome-devtools-mcp", "@playwright/mcp"}
-
-// isSnapshotHeavyStdioServer reports whether sc is a stdio server entry whose
-// launch line names a known snapshot-heavy MCP server. Entries without a
-// command (http/sse remotes) and entries with an explicit non-stdio type are
-// never candidates, and an entry already launched through any ctx-wire
-// mcp-wrap (even a stale binary path) is left to the upgrade path instead of
-// being double-wrapped.
-func isSnapshotHeavyStdioServer(sc map[string]any) bool {
+func isSnapshotHeavyStdioServer(sc map[string]any, exe string) bool {
 	cmd, _ := sc["command"].(string)
-	if cmd == "" {
+	if cmd == "" || sc["url"] != nil || sc["disabled"] == true || sc["enabled"] == false {
 		return false
 	}
-	if typ, _ := sc["type"].(string); typ != "" && typ != "stdio" {
+	if typ, ok := sc["type"]; ok && typ != "" && typ != "stdio" {
 		return false
 	}
-	if looksCtxWireWrapped(sc) {
-		// Some ctx-wire (current or stale path) already relays this server.
-		// wrapServerEntry upgrades the current-exe form; a stale-path form is
-		// surfaced by doctor rather than stacked into a relay chain here.
-		cur, err := os.Executable()
-		if err == nil {
-			if resolved, rerr := filepath.EvalSymlinks(cur); rerr == nil {
-				cur = resolved
-			}
-		}
-		if cmd != cur {
+	args, ok := sc["args"].([]any)
+	if _, present := sc["args"]; present && !ok {
+		return false
+	}
+	if isWrapped(sc, exe) {
+		// Only upgrade our own measurement relay. Never chain another relay.
+		if args[1] != "--" {
 			return false
 		}
+		cmd, _ = args[2].(string)
+		args = args[3:]
 	}
-	probe := strings.ToLower(cmd + " " + strings.Join(toStringList(sc["args"]), " "))
-	for _, marker := range snapshotHeavyMCPMarkers {
-		if strings.Contains(probe, marker) {
-			return true
-		}
-	}
-	return false
-}
-
-// looksCtxWireWrapped is a broader test than isWrapped: it recognizes the
-// mcp-wrap arg shape under ANY ctx-wire binary path, so auto-wrap never builds
-// a relay chain on top of a wrap made by an older install.
-func looksCtxWireWrapped(sc map[string]any) bool {
-	cmd, _ := sc["command"].(string)
-	args := toStringList(sc["args"])
-	return strings.HasSuffix(filepath.Base(cmd), "ctx-wire") && len(args) > 0 && args[0] == "mcp-wrap"
+	return install.SnapshotLaunch(cmd, args)
 }
 
 // mcpWrapApply loads configPath, offers every mcpServers entry (top level and
@@ -79,7 +53,9 @@ func mcpWrapApply(configPath string, edit func(name string, sc map[string]any) b
 		return nil, err
 	}
 	var cfg map[string]any
-	if err := json.Unmarshal(raw, &cfg); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&cfg); err != nil {
 		return nil, fmt.Errorf("%s is not valid JSON: %w", configPath, err)
 	}
 
@@ -142,16 +118,10 @@ func mcpWrapApply(configPath string, edit func(name string, sc map[string]any) b
 	}
 	// Back up the pristine config once; never clobber an earlier backup (it may
 	// hold the user's true original from before the first wrap).
-	bak := configPath + ".ctxw-bak"
-	if _, statErr := os.Stat(bak); os.IsNotExist(statErr) {
-		if err := os.WriteFile(bak, raw, 0o600); err != nil {
-			return nil, fmt.Errorf("cannot write backup %s: %w", bak, err)
-		}
-	}
-	if err := atomicWrite(configPath, string(out)); err != nil {
+	if err := install.WriteMCPConfig(configPath, raw, out); err != nil {
 		return nil, err
 	}
-	return dedupeStrings(changed), nil
+	return changed, nil
 }
 
 func dedupeStrings(in []string) []string {
@@ -169,10 +139,27 @@ func dedupeStrings(in []string) []string {
 // autoWrapSnapshotMCP wraps every known snapshot-heavy stdio server in the
 // config with `mcp-wrap --compress` (upgrading measurement-only wraps in
 // place). A missing config is not an error: there is simply nothing to wrap.
-func autoWrapSnapshotMCP(configPath string) ([]string, error) {
+func autoWrapSnapshotMCP(configPath, exe string) ([]string, error) {
 	if configPath == "" {
 		configPath = defaultMCPConfigPath()
 	}
+	if _, err := os.Stat(configPath); os.IsNotExist(err) {
+		return nil, nil
+	}
+	names, err := mcpWrapApply(configPath, func(name string, sc map[string]any) bool {
+		if !isSnapshotHeavyStdioServer(sc, exe) || !wrapServerEntry(sc, exe, true) {
+			return false
+		}
+		args := sc["args"].([]any)
+		sc["args"] = append([]any{"mcp-wrap", "--compress", "--agent=claude"}, args[2:]...)
+		return true
+	})
+	return dedupeStrings(names), err
+}
+
+// Scoped uninstall removes just the auto-installed relays. A full uninstall
+// also restores manual relays which would stop working without the binary.
+func unwrapClaudeMCP(configPath string, full bool) ([]string, error) {
 	if _, err := os.Stat(configPath); os.IsNotExist(err) {
 		return nil, nil
 	}
@@ -180,36 +167,30 @@ func autoWrapSnapshotMCP(configPath string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil {
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = resolved
 	}
+	installed, _ := install.SelfInstallPath()
 	return mcpWrapApply(configPath, func(name string, sc map[string]any) bool {
-		if !isSnapshotHeavyStdioServer(sc) {
+		if !full && !claudeAutoRelay(toStringList(sc["args"])) {
 			return false
 		}
-		return wrapServerEntry(sc, exe, true)
+		return unwrapServerEntry(sc, exe) || (installed != "" && unwrapServerEntry(sc, installed))
 	})
 }
 
-// unwrapAllCtxWireMCP reverts every entry this ctx-wire wrapped (measurement or
-// compression form), restoring the original command and args. Used by
-// `ctx-wire uninstall` so removing ctx-wire never leaves an MCP config
-// pointing at a binary that is about to disappear.
-func unwrapAllCtxWireMCP(configPath string) ([]string, error) {
-	if configPath == "" {
-		configPath = defaultMCPConfigPath()
-	}
-	if _, err := os.Stat(configPath); os.IsNotExist(err) {
-		return nil, nil
-	}
-	exe, err := os.Executable()
+func unwrapClaudeProfiles(full bool) ([]string, error) {
+	dirs, err := install.ClaudeConfigDirs()
 	if err != nil {
 		return nil, err
 	}
-	if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil {
-		exe = resolved
+	var names []string
+	for _, dir := range dirs {
+		servers, err := unwrapClaudeMCP(install.ClaudeMCPConfigPath(dir), full)
+		if err != nil {
+			return nil, err
+		}
+		names = append(names, servers...)
 	}
-	return mcpWrapApply(configPath, func(name string, sc map[string]any) bool {
-		return unwrapServerEntry(sc, exe)
-	})
+	return dedupeStrings(names), nil
 }

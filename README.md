@@ -18,16 +18,17 @@ fails. Wire it into your agent once; from then on it works transparently.
 - **Transparent.** One `ctx-wire init <agent>` and commands are filtered through
   the agent's hook (or PATH shims for steering-only agents). Nothing changes
   about how you or the agent work.
-- **Nothing important is lost.** Output is scrubbed of secrets before the model
-  sees it, the full scrubbed log is spooled to disk so failures stay debuggable,
-  and valid JSON is never broken mid-structure.
-- **Measurable.** `ctx-wire gain` reports exactly how many bytes and tokens were
-  saved, broken down by program and by agent.
-- **MCP output too.** `ctx-wire init claude` automatically relays known
-  snapshot-heavy MCP servers (chrome-devtools, Playwright) through
-  `mcp-wrap --compress`, which measures what each tool costs in tokens and
-  reduces verbose browser snapshots with the raw result spooled locally.
-  Any other server can be wrapped with `ctx-wire mcp-wrap install <server>`.
+- **Recoverable.** On large reads and diffs, ctx-wire can point to omitted
+  declarations and changes. On failures it can surface earlier diagnostics.
+  The agent can recover just the matching lines from a scrubbed local copy.
+- **Adaptive.** If the same agent repeatedly fetches large parts of a result,
+  ctx-wire keeps more context for that filter. This works locally without
+  reading your conversations.
+- **Measurable.** `ctx-wire gain` shows net bytes saved after recovery,
+  approximate token savings, recent hook activity and per-agent trends.
+- **MCP output too.** `ctx-wire init codex` and `ctx-wire init claude` recognize
+  local Chrome DevTools and Playwright MCP servers and compress browser
+  snapshots. Use `--no-mcp` to skip this step.
 - **Extensible.** Filters are declarative TOML. Pull community filters, publish
   your own, or scaffold a new one from a real command transcript.
 - **Works with your stack.** Claude Code, Cursor, Codex, Gemini, GitHub Copilot,
@@ -37,9 +38,13 @@ fails. Wire it into your agent once; from then on it works transparently.
 
 ```sh
 curl -fsSL https://ctx-wire.dev/install.sh | sh   # macOS/Linux, installs to ~/.local/bin
-ctx-wire init claude                              # or codex, cursor, gemini, copilot, ...
-ctx-wire gain                                     # watch the savings add up
+ctx-wire init codex                               # or ctx-wire init claude
 ```
+
+Restart your agent and review its hook prompts. In [Codex](https://developers.openai.com/codex/hooks/),
+open `/hooks` or Settings → Hooks. Use your agent as usual, then check
+`ctx-wire gain` whenever you want to see the results. You can initialize
+both agents on the same machine.
 
 On Windows (PowerShell), install per-user with no admin:
 

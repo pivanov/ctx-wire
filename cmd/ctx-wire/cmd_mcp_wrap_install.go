@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
+
+	"ctx-wire/internal/install"
 )
 
 // defaultMCPConfigPath is the Claude Code config that holds mcpServers entries.
@@ -31,7 +32,7 @@ func mcpWrapUninstall(configPath, name string) int {
 	return mcpWrapEdit(configPath, name, false, false)
 }
 
-func mcpWrapEdit(configPath, name string, install, compress bool) int {
+func mcpWrapEdit(configPath, name string, enable, compress bool) int {
 	if configPath == "" {
 		configPath = defaultMCPConfigPath()
 	}
@@ -44,57 +45,28 @@ func mcpWrapEdit(configPath, name string, install, compress bool) int {
 		exe = resolved
 	}
 
-	raw, err := os.ReadFile(configPath)
+	installed, _ := install.SelfInstallPath()
+	changed, err := mcpWrapApply(configPath, func(current string, sc map[string]any) bool {
+		if current != name {
+			return false
+		}
+		relay := exe
+		if installed != "" && isWrapped(sc, installed) {
+			relay = installed
+		}
+		if enable {
+			return wrapServerEntry(sc, relay, compress)
+		}
+		return unwrapServerEntry(sc, relay)
+	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "ctx-wire mcp-wrap: cannot read %s: %v\n", configPath, err)
+		fmt.Fprintf(os.Stderr, "ctx-wire mcp-wrap: %v\n", err)
 		return 1
 	}
-	var cfg map[string]any
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		fmt.Fprintf(os.Stderr, "ctx-wire mcp-wrap: %s is not valid JSON: %v\n", configPath, err)
-		return 1
-	}
-
-	// Collect the entries to change as (path, new value) patches rather than
-	// mutating and re-serializing the whole config (which would reorder keys).
-	type patch struct {
-		path  []string
-		value map[string]any
-	}
-	var patches []patch
-	visit := func(servers map[string]any, prefix []string) {
-		sc, ok := servers[name].(map[string]any)
-		if !ok {
-			return
-		}
-		var done bool
-		if install {
-			done = wrapServerEntry(sc, exe, compress)
-		} else {
-			done = unwrapServerEntry(sc, exe)
-		}
-		if done {
-			path := append(append([]string{}, prefix...), name)
-			patches = append(patches, patch{path: path, value: sc})
-		}
-	}
-	if servers, ok := cfg["mcpServers"].(map[string]any); ok {
-		visit(servers, []string{"mcpServers"})
-	}
-	if projects, ok := cfg["projects"].(map[string]any); ok {
-		for pk, pc := range projects {
-			if pm, ok := pc.(map[string]any); ok {
-				if servers, ok := pm["mcpServers"].(map[string]any); ok {
-					visit(servers, []string{"projects", pk, "mcpServers"})
-				}
-			}
-		}
-	}
-
 	theme := themeForStdout()
-	if len(patches) == 0 {
+	if len(changed) == 0 {
 		verb := "wrap"
-		if !install {
+		if !enable {
 			verb = "unwrap"
 		}
 		fmt.Printf("%s no %q mcpServers entry to %s in %s (already in the target state, or not found)\n",
@@ -102,44 +74,13 @@ func mcpWrapEdit(configPath, name string, install, compress bool) int {
 		return 0
 	}
 
-	// Apply each change as a surgical splice into the original bytes so only the
-	// touched entries change: the rest of the config (key order, formatting,
-	// unrelated servers) is preserved instead of being re-serialized alphabetically.
-	out := raw
-	for _, p := range patches {
-		next, err := patchJSONValue(out, p.path, p.value)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "ctx-wire mcp-wrap: cannot rewrite %s: %v\n", strings.Join(p.path, "."), err)
-			return 1
-		}
-		out = next
-	}
-	// Sanity: the result must still parse before we replace anything.
-	if json.Unmarshal(out, new(map[string]any)) != nil {
-		fmt.Fprintln(os.Stderr, "ctx-wire mcp-wrap: refusing to write malformed config")
-		return 1
-	}
-	// Back up the pristine config once. Never overwrite an existing backup: after
-	// install then uninstall, a clobbered backup would hold the wrapped config
-	// instead of the user's original.
 	bak := configPath + ".ctxw-bak"
-	if _, statErr := os.Stat(bak); os.IsNotExist(statErr) {
-		if err := os.WriteFile(bak, raw, 0o600); err != nil {
-			fmt.Fprintf(os.Stderr, "ctx-wire mcp-wrap: cannot write backup %s: %v\n", bak, err)
-			return 1
-		}
-	}
-	if err := atomicWrite(configPath, string(out)); err != nil {
-		fmt.Fprintf(os.Stderr, "ctx-wire mcp-wrap: %v\n", err)
-		return 1
-	}
-
 	action := "wrapped"
-	if !install {
+	if !enable {
 		action = "unwrapped"
 	}
 	fmt.Printf("%s %s %d %q entr%s in %s (backup: %s)\n",
-		theme.Success(), action, len(patches), name, plural(len(patches)), theme.Path.Render(configPath), bak)
+		theme.Success(), action, len(changed), name, plural(len(changed)), theme.Path.Render(configPath), bak)
 	fmt.Printf("%s restart the agent so it picks up the change\n", theme.Dim.Render("then:"))
 	return 0
 }
@@ -220,7 +161,11 @@ func isWrapped(sc map[string]any, exe string) bool {
 	if cmd != exe || len(args) < 3 || args[0] != "mcp-wrap" {
 		return false
 	}
-	return args[1] == "--" || (args[1] == "--compress" && len(args) >= 4 && args[2] == "--")
+	return args[1] == "--" || (args[1] == "--compress" && len(args) >= 4 && args[2] == "--") || claudeAutoRelay(args)
+}
+
+func claudeAutoRelay(args []string) bool {
+	return len(args) >= 5 && args[0] == "mcp-wrap" && args[1] == "--compress" && args[2] == "--agent=claude" && args[3] == "--"
 }
 
 func toStringList(v any) []string {

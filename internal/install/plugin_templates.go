@@ -201,5 +201,6 @@ func RefreshPluginsOnUpdate() (settled bool) {
 func SyncOnUpdate() (settled bool) {
 	codex := SyncCodexWritableRootOnUpdate()
 	plugins := RefreshPluginsOnUpdate()
-	return codex && plugins
+	hooks := refreshAgentHooks()
+	return codex && plugins && hooks
 }

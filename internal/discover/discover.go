@@ -513,10 +513,10 @@ func appendCodexLine(out []exec, line, project string, since time.Time) []exec {
 	if l.Type != "response_item" || l.Payload.Type != "function_call" {
 		return out
 	}
-	if l.Payload.Name != "exec_command" && l.Payload.Name != "shell" {
+	if !transcript.IsCodexShell(l.Payload.Name) {
 		return out
 	}
-	cmd, workdir := codexCommand(l.Payload.Arguments)
+	cmd, workdir := transcript.CodexCommand(l.Payload.Arguments)
 	if strings.TrimSpace(cmd) == "" {
 		return out
 	}
@@ -535,56 +535,6 @@ func withinProject(workdir, project string) bool {
 	workdir = strings.TrimRight(workdir, "/")
 	project = strings.TrimRight(project, "/")
 	return workdir == project || strings.HasPrefix(workdir, project+"/")
-}
-
-// codexCommand extracts the command and workdir from a Codex exec function-call
-// arguments JSON. It handles the "cmd" string form ({"cmd":"git status",
-// "workdir":"/p"}) and the "command" argv form
-// ({"command":["bash","-lc","git status"]}).
-func codexCommand(args string) (cmd, workdir string) {
-	if args == "" {
-		return "", ""
-	}
-	var m struct {
-		Cmd     string          `json:"cmd"`
-		Workdir string          `json:"workdir"`
-		Cwd     string          `json:"cwd"`
-		Command json.RawMessage `json:"command"`
-	}
-	if err := json.Unmarshal([]byte(args), &m); err != nil {
-		return "", ""
-	}
-	workdir = m.Workdir
-	if workdir == "" {
-		workdir = m.Cwd
-	}
-	if strings.TrimSpace(m.Cmd) != "" {
-		return m.Cmd, workdir
-	}
-	if len(m.Command) > 0 {
-		var argv []string
-		if json.Unmarshal(m.Command, &argv) == nil {
-			return joinShellArgv(argv), workdir
-		}
-		var s string
-		if json.Unmarshal(m.Command, &s) == nil {
-			return s, workdir
-		}
-	}
-	return "", workdir
-}
-
-// joinShellArgv collapses a shell argv like ["bash","-lc","git status"] to the
-// inner script, or joins a plain argv with spaces.
-func joinShellArgv(argv []string) string {
-	if len(argv) >= 3 {
-		if base := filepath.Base(argv[0]); base == "bash" || base == "sh" || base == "zsh" {
-			if argv[1] == "-lc" || argv[1] == "-c" || argv[1] == "-lic" {
-				return argv[2]
-			}
-		}
-	}
-	return strings.Join(argv, " ")
 }
 
 func parseTS(s string) time.Time {

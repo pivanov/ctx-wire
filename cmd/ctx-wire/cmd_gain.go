@@ -73,6 +73,7 @@ func cmdGain(args []string) int {
 				fmt.Fprintf(os.Stderr, "ctx-wire gain: %v\n", err)
 				return 1
 			}
+			s.Integrations = integrationHealth(s, opts.Agent)
 			out, err := gain.FormatJSON(s, gain.Daily(entries))
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "ctx-wire gain: %v\n", err)
@@ -103,40 +104,17 @@ func cmdGain(args []string) int {
 		// a human sees in a terminal.
 		fmt.Fprintln(os.Stderr, "ctx-wire: "+notice)
 	}
+	s.Integrations = integrationHealth(s, opts.Agent)
 	fmt.Print(gain.FormatThemed(s, themeForStdout()))
-	printFetchStats()
-	if opts.Since.IsZero() {
+	if opts.Since.IsZero() && opts.Agent == "" {
+		// Older counters have no agent or timestamp. Never charge them
+		// to an arbitrary command, profile or date range.
+		if stats, err := tee.ReadFetchStats(); err == nil && s.Commands > 0 && stats.BytesReturned > s.Recovery.Bytes {
+			fmt.Printf("\n%s\n", themeForStdout().Dim.Render("Net savings exclude earlier fetches without gain records."))
+		}
 		_, _ = telemetry.ReportImpact(s)
 	}
 	return 0
-}
-
-// printFetchStats appends the aggregate fetch-redemption counter to gain output
-// when at least one fetch has been recorded. Errors loading the stats are silently
-// ignored (the counter is informational).
-func printFetchStats() {
-	fs, err := tee.ReadFetchStats()
-	if err != nil {
-		return
-	}
-	total := fs.Full + fs.Ranged + fs.Miss
-	if total == 0 {
-		return
-	}
-	theme := themeForStdout()
-	fmt.Printf("\n%s\n", theme.Section.Render("Fetch redemptions (all-time)"))
-	if fs.Full > 0 {
-		fmt.Printf("  %-22s %s\n", "Full fetches:", fmt.Sprintf("%d", fs.Full))
-	}
-	if fs.Ranged > 0 {
-		fmt.Printf("  %-22s %s  (%s lines)\n", "Ranged fetches:", fmt.Sprintf("%d", fs.Ranged), fmt.Sprintf("%d", fs.LinesReturned))
-	}
-	if fs.Miss > 0 {
-		fmt.Printf("  %-22s %s\n", "Misses/evicted:", fmt.Sprintf("%d", fs.Miss))
-	}
-	if fs.BytesReturned > 0 {
-		fmt.Printf("  %-22s %s\n", "Bytes returned:", ui.HumanBytes(fs.BytesReturned))
-	}
 }
 
 // promptConsent shows a fixed EXAMPLE of the anonymous payload and informs the
@@ -436,7 +414,7 @@ func usageGain(out *os.File) {
 			"ctx-wire gain --quota [--budget <tokens>] [--window <tokens>]",
 			"ctx-wire gain clear",
 		},
-		summary: "Show recorded token savings: totals, per-program impact, trends, and per-agent quota.",
+		summary: "Show net savings after fetches, recent hook activity and per-agent trends.",
 		flags: [][2]string{
 			{"--since <dur|ts>", "only savings since a duration (1h) or RFC3339 time"},
 			{"--agent <name>", "only one invoking agent's commands (claude, cursor, codex, gemini, ...)"},

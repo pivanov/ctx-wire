@@ -1,19 +1,17 @@
-// Package transcript reads local agent transcripts (Claude Code today, Codex as
-// a fast-follow) and yields executed commands paired with their output. The
-// command and the output are scrubbed at this boundary, so every consumer gets
-// secret-scrubbed data by construction. It is read-only and local-only.
-//
-// learn has its own (older, classify-only) Claude parser; migrating it onto this
-// reader is a deliberate follow-up, kept out of this change to limit risk.
+// Package transcript pairs shell commands and results from local Claude Code
+// and Codex session files. Only explicit analysis commands use these readers.
+// Commands and output are scrubbed before clipping or leaving this package.
 package transcript
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"ctx-wire/internal/scrub"
 )
@@ -39,12 +37,11 @@ type Options struct {
 	Since      time.Time
 	Project    string   // absolute project root; "" scans every project
 	ClaudeDirs []string // Claude config dirs (each holds a projects/ subdir)
+	CodexDir   string   // Codex home, containing sessions/
 	MaxOutput  int      // per-output byte cap; 0 uses defaultMaxOutput
 }
 
 // Reader yields executed commands (with output) from one agent's transcripts.
-// Claude is the first implementation; Codex slots in as a second without
-// changing consumers.
 type Reader interface {
 	Name() string
 	Execs(opts Options) ([]Exec, error)
@@ -60,30 +57,84 @@ func (Claude) Name() string { return "claude" }
 // commands paired with their (scrubbed) output, in issue order. Best-effort: an
 // unreadable file or dir is skipped, not fatal.
 func (Claude) Execs(opts Options) ([]Exec, error) {
-	max := opts.MaxOutput
-	if max <= 0 {
-		max = defaultMaxOutput
-	}
+	opts.CodexDir = ""
+	return collect(opts), nil
+}
+
+func collect(opts Options) []Exec {
 	var out []Exec
+	WalkSessions(opts, func(session []Exec) { out = append(out, session...) })
+	return out
+}
+
+// WalkSessions visits one transcript at a time. Consumers such as learn
+// must never pair commands across different sessions or different agents.
+func WalkSessions(opts Options, visit func([]Exec)) {
+	if opts.MaxOutput <= 0 {
+		opts.MaxOutput = defaultMaxOutput
+	}
+	walk := func(root, prefix string, parse func(string, Options) []Exec) {
+		_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+			if err != nil || !d.Type().IsRegular() || !strings.HasPrefix(d.Name(), prefix) || !strings.HasSuffix(d.Name(), ".jsonl") {
+				return nil
+			}
+			visit(parse(path, opts))
+			return nil
+		})
+	}
 	for _, base := range opts.ClaudeDirs {
+		if base == "" {
+			continue
+		}
 		root := filepath.Join(base, "projects")
 		if opts.Project != "" {
 			root = filepath.Join(root, EncodeClaudeProjectSlug(opts.Project))
 		}
-		_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".jsonl") {
-				return nil
-			}
-			out = append(out, parseClaudeSession(path, opts.Since, max)...)
-			return nil
-		})
+		walk(root, "", parseClaudeSession)
 	}
-	return out, nil
+	if opts.CodexDir != "" {
+		walk(filepath.Join(opts.CodexDir, "sessions"), "rollout-", parseCodexSession)
+	}
 }
 
-// claudeRecord is one transcript JSONL line: an assistant message (whose content
-// may hold a tool_use Bash command) or a user message (whose content may hold
-// the matching tool_result with is_error and output).
+// Skip oversized records without abandoning the remaining session. A large
+// image or tool result must not force an unbounded allocation.
+func readRecords(path string, visit func([]byte)) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(f, 64<<10)
+	const maxRecord = 8 << 20
+	var line []byte
+	skip := false
+	for {
+		part, err := r.ReadSlice('\n')
+		if len(line)+len(part) > maxRecord {
+			skip = true
+		}
+		if err == bufio.ErrBufferFull {
+			if !skip {
+				line = append(line, part...)
+			}
+			continue
+		}
+		if !skip {
+			if len(line) > 0 {
+				part = append(line, part...)
+			}
+			if len(part) > 0 {
+				visit(part)
+			}
+		}
+		line, skip = nil, false
+		if err != nil {
+			return
+		}
+	}
+}
+
 type claudeRecord struct {
 	Type      string `json:"type"`
 	Timestamp string `json:"timestamp"`
@@ -107,53 +158,50 @@ type claudeContent struct {
 // parseClaudeSession reads one transcript file in order, pairing each Bash
 // tool_use with its later tool_result by tool_use_id. Command and output are
 // scrubbed; output is capped at max bytes.
-func parseClaudeSession(path string, since time.Time, max int) []Exec {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-
+func parseClaudeSession(path string, opts Options) []Exec {
 	var execs []Exec
-	pending := map[string]int{} // tool_use_id -> index into execs
-
-	r := bufio.NewReader(f)
-	for {
-		line, rerr := r.ReadString('\n')
-		if s := strings.TrimSpace(line); s != "" {
-			var rec claudeRecord
-			if json.Unmarshal([]byte(s), &rec) == nil {
-				ts := parseTS(rec.Timestamp)
-				for _, c := range rec.Message.Content {
-					switch {
-					case c.Type == "tool_use" && c.Name == "Bash" && strings.TrimSpace(c.Input.Command) != "":
-						if !since.IsZero() && !ts.IsZero() && ts.Before(since) {
-							continue
-						}
-						pending[c.ID] = len(execs)
-						execs = append(execs, Exec{
-							Command: scrub.Scrub(strings.TrimSpace(c.Input.Command)),
-							When:    ts,
-							Agent:   "claude",
-						})
-					case c.Type == "tool_result" && c.ToolUseID != "":
-						if idx, ok := pending[c.ToolUseID]; ok {
-							execs[idx].IsError = c.IsError
-							// Scrub the FULL output first, then cap: capping before
-							// scrubbing could slice a secret at the boundary into a
-							// partial token that no longer matches, leaking it.
-							execs[idx].Output = clip(scrub.Scrub(decodeContent(c.Content)), max)
-							delete(pending, c.ToolUseID)
-						}
-					}
+	pending := map[string]int{}
+	readRecords(path, func(line []byte) {
+		if !bytes.Contains(line, []byte("tool_")) {
+			return
+		}
+		var rec claudeRecord
+		if json.Unmarshal(line, &rec) != nil {
+			return
+		}
+		ts := parseTS(rec.Timestamp)
+		for _, c := range rec.Message.Content {
+			switch {
+			case c.Type == "tool_use" && c.Name == "Bash" && c.ID != "" && strings.TrimSpace(c.Input.Command) != "":
+				if !opts.Since.IsZero() && ts.Before(opts.Since) {
+					continue
+				}
+				pending[c.ID] = len(execs)
+				execs = append(execs, Exec{Command: scrub.Scrub(strings.TrimSpace(c.Input.Command)), When: ts, Agent: "claude"})
+			case c.Type == "tool_result" && c.ToolUseID != "":
+				if idx, ok := pending[c.ToolUseID]; ok {
+					execs[idx].IsError = c.IsError
+					execs[idx].Output = clip(scrub.Scrub(decodeContent(c.Content)), opts.MaxOutput)
+					delete(pending, c.ToolUseID)
 				}
 			}
 		}
-		if rerr != nil {
-			break
+	})
+	for _, i := range pending {
+		execs[i].Command = ""
+	}
+	return completed(execs)
+}
+
+// An incomplete call has no exit status and cannot establish a successful fix.
+func completed(execs []Exec) []Exec {
+	out := execs[:0]
+	for _, e := range execs {
+		if e.Command != "" {
+			out = append(out, e)
 		}
 	}
-	return execs
+	return out
 }
 
 // decodeContent flattens a tool_result content field, which Claude encodes
@@ -209,7 +257,12 @@ func EncodeClaudeProjectSlug(path string) string {
 
 func clip(s string, max int) string {
 	if max > 0 && len(s) > max {
-		return s[:max]
+		// Release the potentially large underlying transcript record and
+		// avoid splitting a multi-byte code point at the byte cap.
+		for max > 0 && !utf8.RuneStart(s[max]) {
+			max--
+		}
+		return strings.Clone(s[:max])
 	}
 	return s
 }

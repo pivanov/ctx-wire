@@ -39,7 +39,7 @@ const mcpToolsSteering = `When the ctx-wire MCP tools are available, prefer ` + 
 over the built-in shell, terminal, read, grep, or glob tools, so the same
 filtering and secret-scrubbing reaches what the model sees.`
 
-const ctxWireRulesBlock = ctxWireBlockStart + `
+const rulesPreamble = ctxWireBlockStart + `
 # ctx-wire
 
 Always prefer ctx-wire for shell commands when the command output will be read
@@ -66,8 +66,30 @@ ctx-wire doctor
 
 ` + readGrepSteering + `
 
-ctx-wire filters noisy command output before it enters model context. It keeps
+`
+
+// Keep the exact old block so updates can distinguish shipped instructions
+// from a user's edits without ever replacing the surrounding document.
+const legacyRulesBlock = rulesPreamble + `ctx-wire filters noisy command output before it enters model context. It keeps
 full scrubbed logs on disk for failures and truncation.
+` + ctxWireBlockEnd + `
+`
+
+const ctxWireRulesBlock = ctxWireBlockStart + `
+# ctx-wire
+
+Prefer ctx-wire for shell output you read, e.g. ` + "`ctx-wire run git status`" + `.
+Use ctx-wire gain, explain, doctor and fetch directly.
+
+Prefer ` + "`ctx-wire run nl -ba <file>`" + `, ` + "`ctx-wire run rg -n <pattern> <path>`" + `
+and ` + "`ctx-wire run find`" + ` for filtered, scrubbed output. Native tools may
+bypass it. Use the Read tool when required before editing. If rg finds
+nothing, retry once with --no-ignore-vcs to include ignored files.
+
+When output is truncated, use the displayed handle to recover only what
+you need from the scrubbed copy. Use ` + "`ctx-wire fetch <hash> --lines A-B`" + `,
+` + "`--symbol NAME`" + ` or ` + "`--match TEXT --context 3`" + `. Never repeat a state-changing
+command just to recover output.
 ` + ctxWireBlockEnd + `
 `
 

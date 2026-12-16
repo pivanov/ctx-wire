@@ -248,8 +248,10 @@ failed   = true
 ## Authoring flow
 
 1. **Scaffold from a real sample.** `ctx-wire tune draft <program>` builds a
-   starter filter (with draft tests) from a captured transcript of that program.
-   Preview with `--preview`, write it with `--write`.
+   starter filter with draft tests from a scrubbed Claude or Codex sample.
+   Only completed calls with matching output qualify. The largest eligible
+   sample from the current project comes first. Choose another with
+   `--sample N`, preview with `--preview`, or write with `--write`.
 2. **Refine and test.** Edit the rules, fill in the draft tests' `expected`, drop
    the `draft` marker, and run `ctx-wire verify --file <path>` until green. Add a
    `failed = true` case so the failure path is covered (required, and CI-enforced,

@@ -49,7 +49,7 @@ func Entries(opts Options) ([]Entry, error) {
 			if opts.Agent != "" && e.Agent != opts.Agent {
 				return
 			}
-			if programName(e.Command) == "ctx-wire" {
+			if e.Fetch != "" || programName(e.Command) == "ctx-wire" {
 				return
 			}
 			out = append(out, e)
@@ -75,11 +75,13 @@ func Entries(opts Options) ([]Entry, error) {
 // commands recorded without attribution: pre-attribution data, or a command run
 // in a plain shell rather than under a recognized agent.
 type AgentStat struct {
-	Agent        string `json:"agent"`
-	Commands     int    `json:"commands"`
-	RawBytes     int64  `json:"raw_bytes"`
-	EmittedBytes int64  `json:"emitted_bytes"`
-	SavedBytes   int64  `json:"saved_bytes"`
+	Agent        string   `json:"agent"`
+	Commands     int      `json:"commands"`
+	RawBytes     int64    `json:"raw_bytes"`
+	EmittedBytes int64    `json:"emitted_bytes"`
+	SavedBytes   int64    `json:"saved_bytes"`
+	Recovery     Recovery `json:"recovery"`
+	Activity     Activity `json:"activity"`
 }
 
 // SavingsPct is the percentage of raw bytes this agent saved (0 when no raw
@@ -335,31 +337,54 @@ type jsonProgram struct {
 	SavingsPct   float64 `json:"savings_pct"`
 }
 
+type jsonAgent struct {
+	AgentStat
+	NetSavedBytes int64   `json:"net_saved_bytes"`
+	NetSavingsPct float64 `json:"net_savings_pct"`
+}
+
 type jsonExport struct {
-	Commands     int           `json:"commands"`
-	RawBytes     int64         `json:"raw_bytes"`
-	EmittedBytes int64         `json:"emitted_bytes"`
-	SavedBytes   int64         `json:"saved_bytes"`
-	SavedTokens  int64         `json:"saved_tokens"`
-	SavingsPct   float64       `json:"savings_pct"`
-	ByProgram    []jsonProgram `json:"by_program"`
-	ByAgent      []AgentStat   `json:"by_agent"`
-	BySource     []SourceStat  `json:"by_source"`
-	Daily        []DailyStat   `json:"daily"`
+	Integrations   []Integration `json:"integrations,omitempty"`
+	NetSavedBytes  int64         `json:"net_saved_bytes"`
+	NetSavedTokens int64         `json:"net_saved_tokens"`
+	NetSavingsPct  float64       `json:"net_savings_pct"`
+	Recovery       Recovery      `json:"recovery"`
+	Commands       int           `json:"commands"`
+	RawBytes       int64         `json:"raw_bytes"`
+	EmittedBytes   int64         `json:"emitted_bytes"`
+	SavedBytes     int64         `json:"saved_bytes"`
+	SavedTokens    int64         `json:"saved_tokens"`
+	SavingsPct     float64       `json:"savings_pct"`
+	ByProgram      []jsonProgram `json:"by_program"`
+	ByAgent        []jsonAgent   `json:"by_agent"`
+	BySource       []SourceStat  `json:"by_source"`
+	Daily          []DailyStat   `json:"daily"`
 }
 
 // FormatJSON renders the summary plus daily breakdown as a JSON object.
 func FormatJSON(s *Summary, daily []DailyStat) (string, error) {
+	tokens := approxTokens(s.NetSavedBytes())
+	if s.NetSavedBytes() < 0 {
+		tokens = -approxTokens(-s.NetSavedBytes())
+	}
 	out := jsonExport{
-		Commands:     s.Commands,
-		RawBytes:     s.RawBytes,
-		EmittedBytes: s.EmittedBytes,
-		SavedBytes:   s.SavedBytes,
-		SavedTokens:  approxTokens(s.SavedBytes),
-		SavingsPct:   s.SavingsPct(),
-		ByAgent:      s.ByAgent,
-		BySource:     s.BySource,
-		Daily:        daily,
+		NetSavedTokens: tokens,
+		NetSavedBytes:  s.NetSavedBytes(),
+		NetSavingsPct:  netPercent(s.NetSavedBytes(), s.RawBytes),
+		Recovery:       s.Recovery,
+		Commands:       s.Commands,
+		RawBytes:       s.RawBytes,
+		EmittedBytes:   s.EmittedBytes,
+		SavedBytes:     s.SavedBytes,
+		SavedTokens:    approxTokens(s.SavedBytes),
+		SavingsPct:     s.SavingsPct(),
+		Integrations:   s.Integrations,
+		ByAgent:        make([]jsonAgent, 0, len(s.ByAgent)),
+		BySource:       s.BySource,
+		Daily:          daily,
+	}
+	for _, st := range s.ByAgent {
+		out.ByAgent = append(out.ByAgent, jsonAgent{st, st.NetSavedBytes(), netPercent(st.NetSavedBytes(), st.RawBytes)})
 	}
 	for _, st := range s.ByProgram {
 		pct := 0.0

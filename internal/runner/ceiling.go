@@ -155,7 +155,7 @@ func (w *ceilWriter) flush() (bool, error) {
 		return false, nil
 	}
 	if w.omitted > 0 {
-		marker := fmt.Sprintf("\n[ctx-wire: %d bytes omitted (over the %d-byte passthrough ceiling); tail follows, full output spooled]\n",
+		marker := fmt.Sprintf("\n[ctx-wire: %d bytes omitted (over the %d-byte passthrough ceiling); tail follows]\n",
 			w.omitted, w.c.limit)
 		if _, err := w.dst.Write([]byte(marker)); err != nil {
 			return true, err
@@ -176,6 +176,6 @@ func ceilText(s string, head, tail int) (string, bool) {
 	b := []byte(s)
 	h := snapDownRune(b, head)
 	t := snapUpRune(b, len(b)-tail)
-	marker := fmt.Sprintf("\n[ctx-wire: %d bytes omitted (over the %d-byte output ceiling); tail follows, full output spooled]\n", t-h, head+tail)
+	marker := fmt.Sprintf("\n[ctx-wire: %d bytes omitted (over the %d-byte output ceiling); tail follows]\n", t-h, head+tail)
 	return s[:h] + marker + s[t:], true
 }

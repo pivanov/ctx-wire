@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"ctx-wire/internal/install"
 )
 
 // The auto-wrap prior-state matrix. The dangerous bugs in this family live in
@@ -69,6 +71,9 @@ func TestAutoWrapPriorStateMatrix(t *testing.T) {
     "http-remote": {"type":"http","url":"https://mcp.example.test/sse"},
     "command-only": {"command":"chrome-devtools-mcp"},
     "unrelated": {"command":"node","args":["x.js"]},
+    "spoof": {"command":"echo","args":["@playwright/mcp"]},
+    "disabled": {"command":"npx","args":["chrome-devtools-mcp"],"disabled":true},
+    "other": {"command":"npx","args":["chrome-devtools-mcp-preview"]},
     "weird-shape": "just a string"
   },
   "projects": {
@@ -77,7 +82,7 @@ func TestAutoWrapPriorStateMatrix(t *testing.T) {
   "unrelated_top": 42
 }`)
 
-	wrapped, err := autoWrapSnapshotMCP(cfg)
+	wrapped, err := autoWrapSnapshotMCP(cfg, autowrapExe(t))
 	if err != nil {
 		t.Fatalf("autoWrapSnapshotMCP: %v", err)
 	}
@@ -98,7 +103,7 @@ func TestAutoWrapPriorStateMatrix(t *testing.T) {
 			t.Errorf("expected %q to be wrapped; wrapped = %v", n, wrapped)
 		}
 	}
-	for _, frozen := range []string{"compressed", "foreign-wrapper", "stale-binary", "http-remote", "unrelated", "weird-shape"} {
+	for _, frozen := range []string{"compressed", "foreign-wrapper", "stale-binary", "http-remote", "unrelated", "weird-shape", "spoof", "disabled", "other"} {
 		if got[frozen] {
 			t.Errorf("%q must NOT be touched (prior state demands hands off)", frozen)
 		}
@@ -107,11 +112,11 @@ func TestAutoWrapPriorStateMatrix(t *testing.T) {
 	m := readCfg(t, cfg)
 
 	// Fresh wrap shape.
-	if a := serverArgs(t, m, "chrome-devtools"); len(a) < 4 || a[0] != "mcp-wrap" || a[1] != "--compress" || a[2] != "--" {
+	if a := serverArgs(t, m, "chrome-devtools"); !claudeAutoRelay(a) {
 		t.Errorf("chrome-devtools wrap shape = %v", a)
 	}
 	// Measurement wrap upgraded, not double-wrapped.
-	if a := serverArgs(t, m, "measured"); strings.Join(a, " ") != "mcp-wrap --compress -- npx chrome-devtools-mcp@latest" {
+	if a := serverArgs(t, m, "measured"); strings.Join(a, " ") != "mcp-wrap --compress --agent=claude -- npx chrome-devtools-mcp@latest" {
 		t.Errorf("measured upgrade = %v, want the in-place --compress upgrade", a)
 	}
 	// Foreign wrapper untouched byte-for-byte semantics.
@@ -136,7 +141,7 @@ func TestAutoWrapPriorStateMatrix(t *testing.T) {
 	}
 
 	// Idempotence: a second auto-wrap changes nothing.
-	again, err := autoWrapSnapshotMCP(cfg)
+	again, err := autoWrapSnapshotMCP(cfg, autowrapExe(t))
 	if err != nil {
 		t.Fatalf("second autoWrap: %v", err)
 	}
@@ -158,13 +163,13 @@ func TestUnwrapAllRevertsEverything(t *testing.T) {
     "/p": {"mcpServers": {"proj-cdt": {"command":"npx","args":["chrome-devtools-mcp@latest"]}}}
   }
 }`)
-	if _, err := autoWrapSnapshotMCP(cfg); err != nil {
+	if _, err := autoWrapSnapshotMCP(cfg, autowrapExe(t)); err != nil {
 		t.Fatal(err)
 	}
 
-	unwrapped, err := unwrapAllCtxWireMCP(cfg)
+	unwrapped, err := unwrapClaudeMCP(cfg, true)
 	if err != nil {
-		t.Fatalf("unwrapAllCtxWireMCP: %v", err)
+		t.Fatalf("unwrapClaudeMCP: %v", err)
 	}
 	got := map[string]bool{}
 	for _, n := range unwrapped {
@@ -190,7 +195,7 @@ func TestUnwrapAllRevertsEverything(t *testing.T) {
 	}
 
 	// Idempotence: nothing left to unwrap.
-	again, err := unwrapAllCtxWireMCP(cfg)
+	again, err := unwrapClaudeMCP(cfg, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,8 +207,55 @@ func TestUnwrapAllRevertsEverything(t *testing.T) {
 // TestAutoWrapMissingConfigIsNoop: a machine without the agent config simply
 // has nothing to wrap; init must not fail on it.
 func TestAutoWrapMissingConfigIsNoop(t *testing.T) {
-	wrapped, err := autoWrapSnapshotMCP(filepath.Join(t.TempDir(), "nope.json"))
+	wrapped, err := autoWrapSnapshotMCP(filepath.Join(t.TempDir(), "nope.json"), autowrapExe(t))
 	if err != nil || wrapped != nil {
 		t.Errorf("missing config: wrapped=%v err=%v, want nil/nil", wrapped, err)
+	}
+}
+
+func TestClaudeAutoRelayProfilesAndScopedUninstall(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	extra := filepath.Join(home, "another-claude")
+	t.Setenv("CLAUDE_CONFIG_DIR", extra)
+	if err := os.MkdirAll(extra, 0700); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := install.SelfInstallPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	configs := []string{defaultMCPConfigPath(), install.ClaudeMCPConfigPath(extra)}
+	cmd, _ := json.Marshal(exe)
+	for _, p := range configs {
+		body := `{"mcpServers":{"browser":{"command":"npx","args":["@playwright/mcp"],"custom":9007199254740993},"manual":{"command":` + string(cmd) + `,"args":["mcp-wrap","--","node","server.js"]}}}`
+		if err := os.WriteFile(p, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := autoWrapSnapshotMCP(p, exe); err != nil || len(got) != 1 {
+			t.Fatalf("setup: %v %v", got, err)
+		}
+		backup, err := os.ReadFile(p + ".ctxw-bak")
+		if err != nil || string(backup) != body {
+			t.Fatal("missing or changed backup", err)
+		}
+	}
+	names, err := unwrapClaudeProfiles(false)
+	if err != nil || len(names) != 1 {
+		t.Fatalf("scoped uninstall: %v %v", names, err)
+	}
+	for _, p := range configs {
+		m := readCfg(t, p)
+		if serverArgs(t, m, "browser")[0] != "@playwright/mcp" || serverArgs(t, m, "manual")[0] != "mcp-wrap" {
+			t.Fatal(m)
+		}
+		body, _ := os.ReadFile(p)
+		if !strings.Contains(string(body), "9007199254740993") {
+			t.Fatal("custom field changed")
+		}
+	}
+	if got, err := unwrapClaudeProfiles(true); err != nil || len(got) != 1 || got[0] != "manual" {
+		t.Fatalf("full uninstall: %v %v", got, err)
 	}
 }

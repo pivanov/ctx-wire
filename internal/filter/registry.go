@@ -109,6 +109,7 @@ func parseAndCompile(content, source string) ([]*CompiledFilter, error) {
 			fmt.Fprintf(os.Stderr, "[ctx-wire] warning: filter %q in %s: %v\n", name, source, err)
 			continue
 		}
+		cf.Builtin = source == "builtin"
 		out = append(out, cf)
 	}
 	return out, nil

@@ -28,11 +28,8 @@ import (
 // are forwarded uncompressed rather than grow the spool without bound.
 const mcpRawSpoolCap = 64 << 20 // 64 MiB
 
-// cmdMCPWrap is the MCP Phase 0 measurement spike. It sits transparently between
-// an agent and a stdio MCP server, relays every JSON-RPC message byte-for-byte,
-// and only MEASURES the per-tool token cost of tools/call results. No
-// compression: this exists to find where the token fat actually is before any
-// compression is built (the gate in the MCP RFC).
+// cmdMCPWrap transparently measures stdio MCP results and optionally
+// compresses browser snapshots with a scrubbed recovery copy.
 //
 // Usage: point the agent's MCP config at `ctx-wire mcp-wrap -- <server> [args]`.
 func cmdMCPWrap(args []string) int {
@@ -112,12 +109,16 @@ func cmdMCPWrap(args []string) int {
 	if sep >= 0 {
 		pre = args[:sep]
 	}
+	owner := ""
 	for _, a := range pre {
 		if a == "--compress" {
 			compress = true
 		}
+		if (a == "--agent=codex" || a == "--agent=claude") && sep >= 0 {
+			owner = strings.TrimPrefix(a, "--agent=")
+		}
 	}
-	return runMCPWrapRelay(os.Stdin, os.Stdout, server, compress)
+	return runMCPWrapFor(os.Stdin, os.Stdout, server, compress, owner)
 }
 
 // runMCPWrapRelay is the relay core behind `ctx-wire mcp-wrap -- <server>`,
@@ -128,6 +129,10 @@ func cmdMCPWrap(args []string) int {
 // parked Read is what prevents a hang when the child dies while the agent is
 // idle.
 func runMCPWrapRelay(stdin io.ReadCloser, stdout io.Writer, server []string, compress bool) int {
+	return runMCPWrapFor(stdin, stdout, server, compress, "")
+}
+
+func runMCPWrapFor(stdin io.ReadCloser, stdout io.Writer, server []string, compress bool, owner string) int {
 	cmd := exec.Command(server[0], server[1:]...)
 	cmd.Stderr = os.Stderr
 	childIn, err := cmd.StdinPipe()
@@ -145,7 +150,7 @@ func runMCPWrapRelay(stdin io.ReadCloser, stdout io.Writer, server []string, com
 		return 1
 	}
 
-	m := &mcpMeasure{tools: map[string]*toolStat{}, pending: map[string]string{}, compress: compress, spoolCap: mcpRawSpoolCap}
+	m := &mcpMeasure{tools: map[string]*toolStat{}, pending: map[string]string{}, compress: compress, spoolCap: mcpRawSpoolCap, owner: owner}
 	if compress {
 		m.openSpool()
 		if m.spool == nil {
@@ -242,6 +247,7 @@ type toolStat struct {
 }
 
 type mcpMeasure struct {
+	owner   string
 	mu      sync.Mutex
 	tools   map[string]*toolStat
 	pending map[string]string // request id (raw json) -> tool name
@@ -347,7 +353,11 @@ func (m *mcpMeasure) serverMsg(line []byte) []byte {
 	// were invisible to `ctx-wire gain` and the local ledger , the read-ceiling
 	// gain-gap, applied to the MCP surface. Recorded only after the raw is spooled,
 	// so a recorded saving is always recoverable.
-	gain.RecordMCP("mcp snapshot", "snapshot", "mcp-compress", agent.Current(), rawN, outN)
+	owner := m.owner
+	if owner == "" {
+		owner = agent.Current()
+	}
+	gain.RecordMCP("mcp snapshot", "snapshot", "mcp-compress", owner, rawN, outN)
 	return red
 }
 

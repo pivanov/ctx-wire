@@ -160,7 +160,7 @@ func TestClaudeMCPWrapChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	checks := claudeMCPWrapChecksAt(configPath, exe)
+	checks := mcpRelayChecksAt("claude", configPath, exe)
 	var okDetail, warnDetail string
 	for _, c := range checks {
 		switch c.Status {
@@ -183,7 +183,7 @@ func TestClaudeMCPWrapChecks(t *testing.T) {
 	}
 
 	// No config file at all: silent, never an error row.
-	if got := claudeMCPWrapChecksAt(filepath.Join(dir, "nope.json"), exe); len(got) != 0 {
+	if got := mcpRelayChecksAt("claude", filepath.Join(dir, "nope.json"), exe); len(got) != 0 {
 		t.Errorf("missing config must produce no checks, got %+v", got)
 	}
 }
@@ -191,4 +191,22 @@ func TestClaudeMCPWrapChecks(t *testing.T) {
 func jsonQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+func TestCodexRelayStatus(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(config, []byte(`[mcp_servers.chrome]
+command="/bin/ctx-wire"
+args=["mcp-wrap","--compress","--agent=codex","--","npx","chrome-devtools-mcp"]
+[mcp_servers.remote]
+url="https://example.test/mcp"
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for exe, status := range map[string]Status{"/bin/ctx-wire": OK, "/other/ctx-wire": Warn} {
+		got := mcpRelayChecksAt("codex", config, exe)
+		if len(got) != 1 || got[0].Status != status || !strings.Contains(got[0].Detail, "chrome") || strings.Contains(got[0].Detail, "remote") {
+			t.Fatal(got)
+		}
+	}
 }

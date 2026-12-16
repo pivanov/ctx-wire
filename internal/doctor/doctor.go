@@ -23,6 +23,8 @@ import (
 	"ctx-wire/internal/tee"
 	"ctx-wire/internal/telemetry"
 	"ctx-wire/internal/ui"
+
+	"github.com/BurntSushi/toml"
 )
 
 // Status is the outcome of a single check.
@@ -399,10 +401,10 @@ func codexHookChecks(p install.AgentProbe, opts Options) []Check {
 	if cp, cerr := install.CodexConfigPath(); cerr == nil {
 		if enabled, eerr := install.CodexHooksEnabled(cp); eerr == nil {
 			if enabled {
-				checks = append(checks, Check{"codex hooks feature", OK, "[features] hooks = true"})
+				checks = append(checks, Check{"codex hooks feature", OK, "enabled by default or in config. Review trust in /hooks."})
 			} else {
 				checks = append(checks, Check{"codex hooks feature", Warn,
-					"disabled; set [features] hooks = true and trust the hook via `/hooks`"})
+					"disabled in config. To use hooks, set [features] hooks = true and review /hooks."})
 			}
 		}
 		// Agent attribution proves config-present only: Codex profiles can
@@ -507,7 +509,7 @@ func ruleCheck(agent, path, needle string) Check {
 }
 
 // mcpSection diagnoses the MCP-server agents (vscode, visualstudio) from the
-// registry's WiringMCP probes, then appends the Claude mcp-wrap relay checks
+// registry's WiringMCP probes, then appends the Claude and Codex relay checks
 // (a distinct concern: servers relayed through ctx-wire, not an agent's own
 // MCP entry). VS Code's path is workspace-local (.vscode/mcp.json); Visual
 // Studio's is user-global (~/.mcp.json), which is why each probe carries its
@@ -522,40 +524,44 @@ func mcpSection(opts Options) Section {
 			sec.Checks = append(sec.Checks, mcpCheck(p.Label, path))
 		}
 	}
-	sec.Checks = append(sec.Checks, claudeMCPWrapChecks()...)
+	sec.Checks = append(sec.Checks, mcpRelayChecks()...)
 	return sec
 }
 
-// claudeMCPWrapChecks inspects ~/.claude.json for servers relayed through
-// ctx-wire mcp-wrap. Wraps pointing at THIS binary are healthy; a wrap whose
-// ctx-wire path no longer matches (an old install location) is the one state
-// auto-wrap deliberately refuses to touch, so doctor is where it must surface:
-// that server breaks the moment the stale binary disappears.
-func claudeMCPWrapChecks() []Check {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil
+// Check relay config independently of shell hook activity. Both the
+// current executable and an existing self-installed copy are valid.
+func mcpRelayChecks() []Check {
+	exe, _ := os.Executable()
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
 	}
-	exe, err := os.Executable()
-	if err == nil {
-		if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil {
-			exe = resolved
-		}
+	var checks []Check
+	dirs, _ := install.ClaudeConfigDirs()
+	for _, dir := range dirs {
+		checks = append(checks, mcpRelayChecksAt("claude", install.ClaudeMCPConfigPath(dir), exe)...)
 	}
-	return claudeMCPWrapChecksAt(filepath.Join(home, ".claude.json"), exe)
+	if path, err := install.CodexConfigPath(); err == nil {
+		checks = append(checks, mcpRelayChecksAt("codex", path, exe)...)
+	}
+	return checks
 }
 
-// claudeMCPWrapChecksAt is the pure core, parameterized over the config path
-// and the current binary so the healthy/stale distinction is testable (a test
-// binary is never named ctx-wire, so os.Executable cannot exercise it).
-func claudeMCPWrapChecksAt(configPath, exe string) []Check {
+func mcpRelayChecksAt(agent, configPath, exe string) []Check {
 	raw, err := os.ReadFile(configPath)
 	if err != nil {
-		return nil // no Claude config: nothing to report
+		return nil
 	}
 	var cfg map[string]any
-	if json.Unmarshal(raw, &cfg) != nil {
+	if agent == "codex" {
+		if toml.Unmarshal(raw, &cfg) != nil {
+			return nil
+		}
+	} else if json.Unmarshal(raw, &cfg) != nil {
 		return nil
+	}
+	installed, _ := install.SelfInstallPath()
+	if st, err := os.Stat(installed); err != nil || !st.Mode().IsRegular() {
+		installed = ""
 	}
 	var current, stale []string
 	visit := func(servers map[string]any) {
@@ -570,24 +576,30 @@ func claudeMCPWrapChecksAt(configPath, exe string) []Check {
 			if len(args) > 0 {
 				first, _ = args[0].(string)
 			}
-			if !strings.HasSuffix(filepath.Base(cmd), "ctx-wire") || first != "mcp-wrap" {
+			base := strings.ToLower(filepath.Base(cmd))
+			if (base != "ctx-wire" && base != "ctx-wire.exe") || first != "mcp-wrap" {
 				continue
 			}
-			if cmd == exe {
+			if cmd == exe || cmd == installed {
 				current = append(current, name)
 			} else {
 				stale = append(stale, name+" ("+cmd+")")
 			}
 		}
 	}
-	if servers, ok := cfg["mcpServers"].(map[string]any); ok {
+	if agent == "codex" {
+		servers, _ := cfg["mcp_servers"].(map[string]any)
 		visit(servers)
-	}
-	if projects, ok := cfg["projects"].(map[string]any); ok {
-		for _, pv := range projects {
-			if pm, ok := pv.(map[string]any); ok {
-				if servers, ok := pm["mcpServers"].(map[string]any); ok {
-					visit(servers)
+	} else {
+		if servers, ok := cfg["mcpServers"].(map[string]any); ok {
+			visit(servers)
+		}
+		if projects, ok := cfg["projects"].(map[string]any); ok {
+			for _, pv := range projects {
+				if pm, ok := pv.(map[string]any); ok {
+					if servers, ok := pm["mcpServers"].(map[string]any); ok {
+						visit(servers)
+					}
 				}
 			}
 		}
@@ -596,13 +608,10 @@ func claudeMCPWrapChecksAt(configPath, exe string) []Check {
 	sort.Strings(current)
 	sort.Strings(stale)
 	if len(current) > 0 {
-		checks = append(checks, Check{"claude mcp-wrap", OK,
-			fmt.Sprintf("%d server(s) relayed through this binary: %s", len(current), strings.Join(dedupeSorted(current), ", "))})
+		checks = append(checks, Check{agent + " mcp-wrap", OK, fmt.Sprintf("%d server(s) relayed through ctx-wire · %s", len(current), strings.Join(dedupeSorted(current), ", "))})
 	}
 	if len(stale) > 0 {
-		checks = append(checks, Check{"claude mcp-wrap", Warn,
-			"wrapped by a ctx-wire that is not this binary (breaks if that path disappears): " +
-				strings.Join(dedupeSorted(stale), ", ") + "; edit the entry's command back to the server itself (everything after `--`), then `ctx-wire init claude` re-wraps it here"})
+		checks = append(checks, Check{agent + " mcp-wrap", Warn, "Relay points to another installation · " + strings.Join(dedupeSorted(stale), ", ") + ". Restore the server command after `--` before running `ctx-wire init " + agent + "` again."})
 	}
 	return checks
 }

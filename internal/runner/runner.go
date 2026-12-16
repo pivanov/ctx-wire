@@ -217,7 +217,7 @@ func streamLiveMode(ctx context.Context, name string, args []string, scrubbedCmd
 			// A broken stdout/stderr pipe loses the tail from the live stream, but the
 			// full scrubbed output is in the spool and the fetch hint below goes to
 			// stderr. Surface the failure instead of swallowing it.
-			fmt.Fprintf(stderr, "ctx-wire: ceiling flush write failed (output spooled, recover via fetch): out=%v err=%v\n", outErr, errErr)
+			fmt.Fprintf(emitErr, "ctx-wire: ceiling flush write failed: out=%v err=%v\n", outErr, errErr)
 		}
 	}
 
@@ -226,10 +226,7 @@ func streamLiveMode(ctx context.Context, name string, args []string, scrubbedCmd
 		return code, err
 	}
 	if incompleteIO {
-		fmt.Fprintln(stderr, incompleteIONote)
-	}
-	if gainMode != "" {
-		recordGain(scrubbedCmd, "", gainMode, rawOut.n+rawErr.n, emitOut.n+emitErr.n, code)
+		fmt.Fprintln(emitErr, incompleteIONote)
 	}
 	// Keep the spool on failure or truncation, but only POINT at it when the
 	// ceiling actually omitted bytes. Passthrough already streamed the full scrubbed
@@ -241,10 +238,15 @@ func streamLiveMode(ctx context.Context, name string, args []string, scrubbedCmd
 	// directly agent-recoverable. That is deliberate, since hinting here would let
 	// any backgrounded descendant inflate the fetch-redemption counters that the
 	// retrieval-feedback work reads as an over-filtering signal.
-	if path, ok := spool.Finalize(code != 0 || truncated || incompleteIO); ok {
-		if truncated {
-			fmt.Fprintln(stderr, tee.Hint(path))
-		}
+	e := gainEntry(scrubbedCmd, code)
+	if path, ok := spool.FinalizeFor(code != 0 || truncated || incompleteIO, e.Agent); ok && truncated {
+		fmt.Fprintln(emitErr, tee.Hint(path))
+		_, e.Offer = tee.Origin(path)
+	}
+	if gainMode != "" {
+		e.Mode = gainMode
+		e.RawBytes, e.EmittedBytes = rawOut.n+rawErr.n, emitOut.n+emitErr.n
+		recordGain(e)
 	}
 	return code, nil
 }
@@ -268,6 +270,7 @@ func runBuffered(ctx context.Context, reg *filter.Registry, matched *filter.Comp
 
 	out := outCap.String()
 	errOut := errCap.String()
+	e := gainEntry(scrubbedCmd, code)
 
 	filterName := ""
 	mode := "passthrough"
@@ -300,6 +303,14 @@ func runBuffered(ctx context.Context, reg *filter.Registry, matched *filter.Comp
 			opts.MaxLinesOverride = &span
 		}
 		applied := applySafe(f, text, opts)
+		// Only reapply a filter that would actually cut this response. Explicit
+		// slices, user filters, shims and the independent byte ceiling stay fixed.
+		if applied.Truncated && f.Builtin && opts.MaxLinesOverride == nil && filter.AutomaticLevel() &&
+			e.Source != "shim" && !stdoutIsFile() && gain.MoreContext(e.Agent, f.Name) {
+			opts.TruncateLevel = filter.LevelLight
+			applied = applySafe(f, text, opts)
+			e.Adaptive = true
+		}
 		// Rejoining lines drops a trailing newline; that is not a change.
 		filterChanged = applied.Truncated || strings.TrimRight(applied.Output, "\n") != strings.TrimRight(text, "\n")
 		// The structured-output guard is evaluated against the RAW output, before
@@ -381,6 +392,16 @@ func runBuffered(ctx context.Context, reg *filter.Registry, matched *filter.Comp
 		}
 	}
 
+	var rawStdout, rawStderr string
+	complete := !outCap.truncated && !errCap.truncated && !incompleteIO
+	if complete && filterTruncated && code == 0 && !emptyTailFallback && collapsedRawBytes == 0 &&
+		mode == "filtered" && matched.Builtin && filter.AutomaticLevel() && e.Source != "shim" && !stdoutIsFile() {
+		rawStdout, rawStderr = scrub.Scrub(out), scrub.Scrub(errOut)
+		if cheapWholeOutput(matched, rawStdout, rawStderr, stdoutText, stderrText) {
+			stdoutText, stderrText = rawStdout, rawStderr
+			filterTruncated, headCut = false, nil
+		}
+	}
 	truncated := outCap.truncated || errCap.truncated || filterTruncated
 	// Truncation notices and the spool hint are diagnostic metadata, not command
 	// output. They go on the hint channel (written to stderr by the CLI), so they
@@ -388,10 +409,10 @@ func runBuffered(ctx context.Context, reg *filter.Registry, matched *filter.Comp
 	// command substitution.
 	var meta []string
 	if outCap.truncated || errCap.truncated {
-		meta = append(meta, fmt.Sprintf("[ctx-wire: in-memory output truncated at %d bytes per stream; full log spooled]", maxCapture))
+		meta = append(meta, fmt.Sprintf("[ctx-wire: in-memory output truncated at %d bytes per stream]", maxCapture))
 	}
 	if filterTruncated && headCut == nil {
-		meta = append(meta, "[ctx-wire: filter output truncated; full log spooled]")
+		meta = append(meta, "[ctx-wire: filter output truncated]")
 	}
 	if emptyTailFallback {
 		meta = append(meta, "[ctx-wire: filter emptied the output; showing raw tail]")
@@ -422,15 +443,26 @@ func runBuffered(ctx context.Context, reg *filter.Registry, matched *filter.Comp
 	// counters meaningful for the retrieval-feedback work.
 	recovery := truncated || emptyTailFallback || collapsedRawBytes >= syntheticRecoveryHintBytes
 	keep := code != 0 || recovery || incompleteIO || collapsedRawBytes > 0
-	if path, ok := spool.Finalize(keep); ok && (code != 0 || recovery) {
+	if path, ok := spool.FinalizeFor(keep, e.Agent); ok && (code != 0 || recovery) {
 		footer := tee.Hint(path)
 		// The spool is scrubbed, and scrubbing can fold a multi-line secret into
 		// one line, which shifts every later line number. Point at a range only
 		// when the spool still has exactly the raw output's lines.
 		if headCut != nil && tee.LineCount(path) == strings.Count(out, "\n") {
 			footer = tee.RangeHint(path, headCut.Shown, headCut.Total)
+		} else {
+			headCut = nil
 		}
-		rawStdout, rawStderr := scrub.Scrub(out), scrub.Scrub(errOut)
+		if rawStdout == "" && rawStderr == "" {
+			rawStdout, rawStderr = scrub.Scrub(out), scrub.Scrub(errOut)
+		}
+		if mode == "filtered" && e.Source != "shim" && !stdoutIsFile() && complete {
+			saving := len(rawStdout) + len(rawStderr) - len(stdoutText) - len(stderrText) - len(footer) - len(strings.Join(meta, "\n")) - 2
+			if note := contextHint(matched, headCut, rawStdout, rawStderr, stdoutText+stderrText, code != 0, saving); note != "" {
+				footer = note + "\n" + footer
+			}
+		}
+		_, e.Offer = tee.Origin(path)
 		switch {
 		case recovery:
 			// Genuine recovery (truncation / empty-tail): always show the pointer.
@@ -440,21 +472,27 @@ func runBuffered(ctx context.Context, reg *filter.Registry, matched *filter.Comp
 			// larger and is complete: emit it (the agent already has everything) and
 			// skip the pointer. Always scrubbed, never raw bytes.
 			stdoutText, stderrText = rawStdout, rawStderr
-		case len(stdoutText)+len(stderrText)+len(footer) < len(rawStdout)+len(rawStderr):
+			e.Offer = 0
+		case len(stdoutText)+len(stderrText)+len(footer)+1 < len(rawStdout)+len(rawStderr):
 			// The filter saved more than the footer costs: keep the recovery pointer.
 			meta = append(meta, footer)
 		default:
+			e.Offer = 0
 			// The filter helped, but by fewer bytes than the footer would add: keep
 			// the smaller filtered output and drop the pointer so the footer can
 			// never make a failure net-negative. The spool stays on disk as a
 			// best-effort recovery copy.
 		}
+	} else if recovery {
+		meta = append(meta, "[ctx-wire: full output unavailable]")
 	}
 
-	recordGain(scrubbedCmd, filterName, mode, outCap.total+errCap.total, len(stdoutText)+len(stderrText), code)
-	recordRecent(scrubbedCmd, filterName, mode, outCap, errCap, stdoutText, stderrText, code)
-
 	hint = strings.Join(meta, "\n")
+	e.Filter, e.Mode = filterName, mode
+	e.RawBytes = outCap.total + errCap.total
+	e.EmittedBytes = len(stdoutText) + len(stderrText) + len(withTrailingNewline(hint))
+	recordGain(e)
+	recordRecent(scrubbedCmd, filterName, mode, outCap, errCap, stdoutText, stderrText+withTrailingNewline(hint), code)
 	return stdoutText, stderrText, hint, code, nil
 }
 
@@ -476,16 +514,21 @@ func tailLines(s string, n int) string {
 	return strings.Join(lines, "\n")
 }
 
+func gainEntry(cmdline string, code int) gain.Entry {
+	e := gain.Entry{Command: cmdline, ExitCode: code, Source: gainSource()}
+	if gain.Enabled() {
+		e.Agent = agent.Current()
+	}
+	return e
+}
+
 // recordGain appends a gain entry, best-effort. Telemetry must never break a run.
-func recordGain(cmdline, filterName, mode string, rawBytes, emittedBytes, exitCode int) {
-	// Shim-use recording moved to the top of Run so it also counts bypassed
-	// commands; recordGain now only handles gain telemetry.
+func recordGain(e gain.Entry) {
 	if !gain.Enabled() {
 		return
 	}
-	ag := agent.Current()
-	if err := gain.RecordWithMeta(cmdline, filterName, mode, ag, gainSource(), rawBytes, emittedBytes, exitCode); err == nil {
-		_, _ = telemetry.RecordCommand(cmdline, ag, rawBytes, emittedBytes)
+	if err := gain.RecordOutput(e); err == nil {
+		_, _ = telemetry.RecordCommand(e.Command, e.Agent, e.RawBytes, e.EmittedBytes)
 	}
 }
 
@@ -669,7 +712,7 @@ func jsonGuard(out string, altered, filterStderr, reducesJSON bool) (text, mode 
 }
 
 func jsonOversizeMarker(n int) string {
-	return fmt.Sprintf("[ctx-wire: %d-byte JSON document omitted (over the %d-byte passthrough ceiling); full log spooled]", n, filter.MaxJSONPassthrough)
+	return fmt.Sprintf("[ctx-wire: %d-byte JSON document omitted (over the %d-byte passthrough ceiling)]", n, filter.MaxJSONPassthrough)
 }
 
 func runAndExitCode(cmd *exec.Cmd) (int, error) {

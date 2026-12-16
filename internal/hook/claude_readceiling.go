@@ -9,7 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"ctx-wire/internal/agent"
+	"ctx-wire/internal/commandpolicy"
+	"ctx-wire/internal/contextview"
+	"ctx-wire/internal/filter"
 	"ctx-wire/internal/gain"
 	"ctx-wire/internal/scrub"
 	"ctx-wire/internal/tee"
@@ -63,6 +65,9 @@ func claudePostToolUse(in claudeInput, w io.Writer) error {
 		return nil
 	}
 	path := readCeilingPath(in.ToolInput)
+	if commandpolicy.IsFullFileRead("cat", []string{path}) {
+		return nil
+	}
 	rawBytes := len(in.ToolResponse)
 
 	text, rewrap, ok := extractReadText(in.ToolResponse)
@@ -87,73 +92,69 @@ func claudePostToolUse(in claudeInput, w io.Writer) error {
 		return nil
 	}
 
-	// Recoverability: spool the FULL (scrubbed) body so the elided middle is
-	// fetchable, the same contract as the shell ceiling. Spool only when we will
-	// actually rewrite; measure mode uses a same-length placeholder so the
-	// reported size matches. Fail open: if the spool fails, fall back to a ranged
-	// re-read hint (the file is on disk).
-	rewrite := mode == "on"
-	recovery := "ctx-wire fetch <hash>"
-	if rewrite {
-		if h, ok := tee.SpoolReader("read-ceiling", strings.NewReader(scrubbed)); ok {
-			recovery = "ctx-wire fetch " + h
-		} else if path != "" {
-			recovery = "re-Read " + path + " with an explicit offset/limit"
-		}
+	// Compute the candidate before writing. A short hidden middle can cost
+	// less than the recovery instructions. Never grow the response.
+	adaptive := mode == "on" && filter.AutomaticLevel() && gain.MoreContext("claude", "read-ceiling")
+	head, tail := ceilHeadLines, ceilTailLines
+	if adaptive {
+		head *= 2
+		tail *= 2
 	}
-
-	ceil, _ := ceilingText(scrubbed, recovery)
-	newResp := rewrap(ceil)
-	emitted := len(newResp)
-	if !rewrite {
-		// Measure mode: show the reclaim we WOULD get, but do not rewrite.
-		logSpikeSample(path, in.ToolResponse, "would-rewrite")
-		logSpikeMeasure(path, rawBytes, emitted, "would-rewrite")
+	preview := prepareReadPreview(scrubbed, head, tail)
+	if preview == nil {
 		return nil
 	}
-
-	logSpikeSample(path, in.ToolResponse, "rewrote")
-	logSpikeMeasure(path, rawBytes, emitted, "rewrote")
-	recordReadCeilingGain(rawBytes, emitted)
-	return json.NewEncoder(w).Encode(claudePostOutput{
+	if mode != "on" {
+		sample := rewrap(preview(sampleRecovery))
+		if len(sample) < rawBytes {
+			logSpikeSample(path, in.ToolResponse, "would-rewrite")
+			logSpikeMeasure(path, rawBytes, len(sample), "would-rewrite")
+		}
+		return nil
+	}
+	spool := tee.NewSpool("read-ceiling")
+	_, _ = io.WriteString(spool, scrubbed)
+	spoolPath, ok := spool.FinalizeFor(true, "claude")
+	recovery := "re-Read with an explicit offset/limit"
+	if h := tee.Handle(spoolPath); ok && h != "" {
+		recovery = "ctx-wire fetch " + h
+	} else if path == "" {
+		return nil
+	}
+	newResp := rewrap(preview(recovery))
+	if len(newResp) >= rawBytes {
+		return nil
+	}
+	if err := json.NewEncoder(w).Encode(claudePostOutput{
 		HookSpecificOutput: claudePostHookOutput{
 			HookEventName:     "PostToolUse",
 			UpdatedToolOutput: newResp,
 		},
-	})
-}
-
-// recordReadCeilingGain records the reclaim in the shared gain log under a "Read"
-// program key, so the read-ceiling's savings show in `ctx-wire gain` and flow to
-// telemetry via the existing gain-summary rebuild (telemetry.ReportImpact ->
-// totalsFromSummary, which already applies the buildImpactPayload + LastReported
-// high-water-mark discipline). The gain log is O_APPEND multi-process safe, so the
-// hook process can write it alongside the runner without a second telemetry writer
-// (no state-file race, no new leak path). Only the actual rewrite is recorded;
-// measure mode reshapes nothing, so it has no saving to claim.
-func recordReadCeilingGain(rawBytes, emittedBytes int) {
-	if !gain.Enabled() {
-		return
+	}); err != nil {
+		return err
 	}
-	_ = gain.RecordWithMeta("Read", "read-ceiling", "read-ceiling", agent.Current(), "hook", rawBytes, emittedBytes, 0)
+	logSpikeSample(path, in.ToolResponse, "rewrote")
+	logSpikeMeasure(path, rawBytes, len(newResp), "rewrote")
+	_, offer := tee.Origin(spoolPath)
+	_ = gain.RecordOutput(gain.Entry{Command: "Read", Filter: "read-ceiling", Mode: "read-ceiling", Agent: "claude", Source: "hook", RawBytes: rawBytes, EmittedBytes: len(newResp), Offer: offer, Adaptive: adaptive})
+	return nil
 }
 
 // readIsRanged reports whether the Read tool_input carries an explicit
 // offset/limit (the agent already bounded the read).
 func readIsRanged(input json.RawMessage) bool {
 	var ti struct {
-		Offset int `json:"offset"`
-		Limit  int `json:"limit"`
+		Offset *int `json:"offset"`
+		Limit  *int `json:"limit"`
 	}
-	_ = json.Unmarshal(input, &ti)
-	return ti.Offset != 0 || ti.Limit != 0
+	return json.Unmarshal(input, &ti) != nil || ti.Offset != nil || ti.Limit != nil
 }
 
 // overCeiling reports whether a body is long enough to ceiling. It mirrors
 // ceilingText's threshold exactly (ceilMinLines > ceilHeadLines+ceilTailLines,
 // so exceeding the line minimum always leaves a positive elided count).
 func overCeiling(text string) bool {
-	return len(strings.Split(text, "\n")) > ceilMinLines
+	return strings.Count(text, "\n") >= ceilMinLines
 }
 
 type claudePostOutput struct {
@@ -229,6 +230,12 @@ func extractReadText(resp json.RawMessage) (text string, rewrap func(string) jso
 		return "", nil, false
 	}
 	// Shape C (verified): {"type":"text","file":{"content":<text>,...}}.
+	if typ, present := m["type"]; present {
+		var kind string
+		if json.Unmarshal(typ, &kind) != nil || kind != "text" {
+			return "", nil, false
+		}
+	}
 	if fileRaw, present := m["file"]; present {
 		var fm map[string]json.RawMessage
 		if json.Unmarshal(fileRaw, &fm) == nil {
@@ -280,33 +287,36 @@ func extractReadText(resp json.RawMessage) (text string, rewrap func(string) jso
 	return "", nil, false
 }
 
-// ceilingText keeps the head and tail of a large text body verbatim and replaces
-// the middle with a one-line marker that carries a recovery hint (so the elision
-// is recoverable, not lossy). Returns changed=false for short bodies.
-func ceilingText(text, recovery string) (string, bool) {
-	lines := strings.Split(text, "\n")
-	if len(lines) <= ceilMinLines {
-		return text, false
+const sampleRecovery = "ctx-wire fetch 000000000000"
+
+// Parse the missing middle just once, before committing to a recovery file.
+// Substituting the handle in a generated marker leaves source text untouched.
+func prepareReadPreview(text string, head, tail int) func(string) string {
+	total := strings.Count(text, "\n") + 1
+	last := total - tail
+	if total <= ceilMinLines || last <= head {
+		return nil
 	}
-	elided := len(lines) - ceilHeadLines - ceilTailLines
-	if elided <= 0 {
-		return text, false
+	start, end := 0, len(text)
+	for range head {
+		start += strings.IndexByte(text[start:], '\n') + 1
 	}
-	var b strings.Builder
-	for _, l := range lines[:ceilHeadLines] {
-		b.WriteString(l)
-		b.WriteByte('\n')
+	for range tail {
+		end = strings.LastIndexByte(text[:end], '\n')
 	}
-	fmt.Fprintf(&b, "[... ctx-wire read-ceiling: %d lines elided (kept first %d + last %d); recover full body: %s ...]\n",
-		elided, ceilHeadLines, ceilTailLines, recovery)
-	tail := lines[len(lines)-ceilTailLines:]
-	for i, l := range tail {
-		b.WriteString(l)
-		if i < len(tail)-1 {
-			b.WriteByte('\n')
+	marker := fmt.Sprintf("[ctx-wire read-ceiling: lines %d-%d omitted, ", head+1, last)
+	saved := end - start - len(marker) - len(sampleRecovery) - 1
+	if saved <= 0 {
+		return nil
+	}
+	outline := contextview.Outline(text, head+1, last, min(768, saved/5))
+	return func(recovery string) string {
+		note := marker + recovery + "]"
+		if outline != "" && strings.HasPrefix(recovery, "ctx-wire fetch ") {
+			note += "\n" + outline
 		}
+		return text[:start] + note + text[end:]
 	}
-	return b.String(), true
 }
 
 // readCeilingPath best-effort extracts the file_path from a Read tool_input for

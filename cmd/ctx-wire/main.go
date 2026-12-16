@@ -87,7 +87,7 @@ func main() {
 	// Migrate existing installs after a ctx-wire version change: grant Codex's
 	// sandbox durable write access to ctx-wire's data dir (so codex gain stops
 	// falling into a $TMPDIR copy macOS purges), and bring plugin files ctx-wire
-	// wrote (OpenCode, Pi, Hermes) up to this build's templates. Once per
+	// wrote plus unedited Claude/Codex hooks and instructions up to date. Once per
 	// version, silent and idempotent, and only for files ctx-wire already manages.
 	selfupdate.MaybeRunPostUpdate(version, install.SyncOnUpdate)
 	// Migrate existing installs: nudge hook/plugin users (once) that redundant PATH
@@ -241,14 +241,14 @@ func usage(out *os.File) {
 	usageSection(out, theme, "daily", []usageRow{
 		{"init <target>", "install ctx-wire and wire an agent (shims only for steering-only agents)"},
 		{"doctor", "check binary, hooks, shims, storage, filters, and telemetry"},
-		{"gain", "show saved bytes/tokens and per-program impact"},
+		{"gain", "show net savings, per-agent trends and hook activity"},
 		{"tune", "report filter gaps; preview, bundle, or open a sanitized issue"},
 		{"telemetry", "show or change anonymous aggregate telemetry status"},
 	})
 	fmt.Fprintln(out)
 	usageSection(out, theme, "diagnose", []usageRow{
 		{"explain <cmd>", "diagnose one command's rewrite/filter decision (read-only)"},
-		{"fetch <hash>", "recover full scrubbed output for a truncated/failed command"},
+		{"fetch <hash>", "recover scrubbed output by line range, text or symbol"},
 		{"inspect [n]", "show raw-vs-filtered for a recent command (needs [retention])"},
 		{"discover", "find agent commands that escaped ctx-wire (read-only, local logs)"},
 		{"learn", "mine transcripts for failed->corrected commands into rule hints"},

@@ -23,8 +23,8 @@ transparent_prefixes = ["docker exec web", "direnv exec ."]
 
 # Native-Read ceiling (Claude only, ON by default, wired automatically by
 # `ctx-wire init claude`): a PostToolUse hook reshapes LARGE UNRANGED built-in
-# Read output to its head + tail with a recoverable `ctx-wire fetch <hash>`
-# handle, so the middle is elided from context but kept on disk. Emitted bytes
+# Read output to its head and tail, a short outline when available and a
+# recovery handle when the scrubbed copy can be stored. Emitted bytes
 # are secret-scrubbed (the native Read tool bypasses scrubbing, so this is a net
 # gain). A ranged Read (offset/limit) is the agent's own bound and is never
 # reshaped. Savings record in `ctx-wire gain` under a "Read" program. Values:
@@ -35,7 +35,8 @@ read_ceiling = "on"
 # Files that must reach the agent whole: a `cat`/`nl` read of a file whose
 # basename matches one of these globs skips output capping (the per-filter line
 # cap and the passthrough ceiling), so an instruction or skill file is never
-# truncated. Output is still secret-scrubbed. These EXTEND the built-in defaults
+# truncated. These patterns also exempt Claude's native Read from reshaping.
+# Shell output is still secret-scrubbed. These EXTEND the built-in defaults
 # (SKILL.md, AGENTS.md, CLAUDE.md), they do not replace them.
 full_files = ["*.skill", "PLAYBOOK.md"]
 
@@ -58,7 +59,9 @@ ultra_compact = true
 # with `ctx-wire fetch <hash>` (printed as the `[full output: ...]` hint).
 # Deterministic head+tail only,
 # never a generated summary. "none" disables the ceiling entirely.
-truncate = "default"
+# Leave this unset for automatic adjustments. Pinning any level, including
+# "default", takes precedence over automatic filter choices.
+# truncate = "default"
 
 # Collapse runs of third-party / language-runtime stack frames (node_modules,
 # site-packages, JDK runtime packages, ...) into a "... (+N library frames
@@ -100,6 +103,28 @@ raw_bodies = false
 max_entries = 0
 ```
 
+## Automatic context and updates
+
+Codex and Claude use the built-in filter limits initially. After repeated
+large fetches, ctx-wire can double a filter's caps for that agent. Claude
+native Read can likewise expand from 60 head and 30 tail lines to 120 and 60.
+Small lookups, misses and repeated calls against one output cannot trigger
+a change on their own. Custom filters, explicit ranges and configured
+truncation levels keep their existing limits.
+
+The decision uses up to 24 recent recoverable or automatically widened results per agent and filter
+from a bounded tail of the local gain logs. At least eight samples are needed.
+At least three distinct outputs and a quarter of the sample must each have
+fetched back at least a quarter of their saved bytes. Evidence expires after
+seven days. `CTX_WIRE_ADAPTIVE=0` disables widening. `CTX_WIRE_GAIN=0`
+disables both recording and widening. `ctx-wire gain clear` resets the history.
+
+On the first invocation of a new release, ctx-wire can refresh its exact
+shipped instruction blocks and legacy hook commands for Codex and Claude.
+It leaves custom text, missing hooks and trust decisions alone. Set
+`CTX_WIRE_HOOK_SYNC=0` to skip this migration. Browser server setup runs
+during `init` only. It can be skipped with `--no-mcp`.
+
 ## Gain storage
 
 `ctx-wire gain` reads the normal user log under the local data directory and a
@@ -107,11 +132,18 @@ sandbox fallback log under the user's temp directory. This lets transparent
 agent hooks keep recording savings even when an agent sandbox can execute
 commands but cannot append to `~/.local/share/ctx-wire/gain.jsonl`.
 
-The report shows bytes saved, approximate tokens saved (using a simple
-bytes-to-tokens estimate), and savings by program, by source (hook, shim, run,
-mcp), and by invoking agent when known. Commands that still emit a lot of bytes
-are listed by `ctx-wire tune`, which is the report to use when deciding what
-semantic filter to improve next.
+The default summary deducts emitted output and recovery bytes from raw
+bytes, including expansions. The program and source breakdowns use gross
+savings. The two weekly columns show net efficiency for retained records.
+Older builds did not record every recovery cost. Details and examples are
+in [the command reference](COMMANDS.md#ctx-wire-gain).
+
+A fetch record contains its kind, byte count, agent and a local timestamp
+linking it to the original output when available. It excludes the search
+text, path, output and content hash. These records and hook status stay
+local. The normal workflow never needs to scan agent transcripts.
+`learn`, `discover`, `session` and `tune draft` are optional local analysis
+commands. Use `--all` only when you want to scan across projects.
 
 Each log rotates at 8 MiB and keeps five rotated files. Before the oldest file
 is deleted, its totals are added to `gain-archive.json` next to the log, so the
@@ -147,7 +179,7 @@ Impact counters are accumulated locally and flushed opportunistically after a
 command finishes: the first flush waits for a meaningful batch (1000 pending
 commands or 10 MB saved), and after that flushes are rate-limited to at most once
 every 30 minutes. `ctx-wire gain` also performs a best-effort full-summary flush,
-while `ctx-wire gain --since ...` never reports telemetry. Network failures keep
+while filtered gain reports (`--since` or `--agent`) skip that flush. Network failures keep
 the pending counters locally for a later retry and never fail the command.
 
 The server derives country from Cloudflare's request metadata for aggregate

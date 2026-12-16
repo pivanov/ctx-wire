@@ -22,11 +22,16 @@ list see [COMMANDS.md](COMMANDS.md); for config and environment variables see
   unchanged by design (see Known limitations). `ctx-wire explain '<cmd>'` shows
   the exact reason. Wrap the producer explicitly if you want it filtered, e.g.
   `ctx-wire run rg TODO . | head`.
-- **Codex hook present but nothing happens.** Codex requires its hooks feature
-  enabled and the hook trusted. `ctx-wire doctor` reports the feature flag;
-  enable `[features] hooks = true` in `~/.codex/config.toml`, then run codex and
-  trust the hook via `/hooks`. ctx-wire never bypasses Codex trust.
-- **`gain` shows `(untagged)` commands in the Per Agent breakdown.** Direct
+- **Configured hooks but no activity.** Restart the agent after setup and
+  check `ctx-wire gain` after a shell command. In [Codex](https://developers.openai.com/codex/hooks/),
+  review the entries in `/hooks` or Settings → Hooks. Hooks are on by
+  default. An explicit `[features] hooks = false` disables them. In Claude,
+  check for disabled hooks in your active profile. Manual runs and MCP
+  relays can save bytes independently of the shell hook.
+- **Net savings fell after fetching.** Recovered bytes count towards the
+  context used. A full fetch can cost more than the original saving.
+  The agent can use `--symbol`, `--match` or `--lines` for smaller results.
+- **`gain` shows `(unattributed)` commands in the Per Agent breakdown.** Direct
   `ctx-wire run` commands are attributed by walking the process tree with `ps`,
   and some sandboxes (Codex's, for example) block `ps`, so the agent comes back
   empty. For Codex, `ctx-wire init codex` fixes this by setting

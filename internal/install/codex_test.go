@@ -113,9 +113,10 @@ func TestCodexHooksEnabled(t *testing.T) {
 		content string
 		want    bool
 	}{
-		{"missing file", "", false},
+		{"missing file", "", true},
 		{"feature off", "[features]\nhooks = false\n", false},
-		{"no features table", "model = \"gpt-5.5\"\n", false},
+		{"no features table", "model = \"gpt-5.5\"\n", true},
+		{"unrelated feature", "[features]\nother = true\n", true},
 		{"feature on", "[features]\nhooks = true\n", true},
 	}
 	for _, tt := range tests {

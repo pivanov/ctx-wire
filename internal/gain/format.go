@@ -27,19 +27,73 @@ func FormatThemed(s *Summary, theme ui.Theme) string {
 	var b strings.Builder
 	gt := gainTheme{Theme: theme}
 	fmt.Fprintf(&b, "%s\n", gt.Heading("ctx-wire gain: summary"))
-	if s.Commands == 0 {
-		fmt.Fprintf(&b, "\n%s\n", gt.Dim.Render("No commands recorded yet. Run commands through ctx-wire (or `ctx-wire init <agent>`) and check back."))
+	for _, h := range s.Integrations {
+		fmt.Fprintf(&b, "%s  %s · %s\n", gt.Section.Render(h.Agent), h.Configuration, h.Traffic)
+	}
+	if s.Commands == 0 && s.Recovery == (Recovery{}) {
+		message := "No commands recorded yet. Use `ctx-wire init <agent>` to get started."
+		if len(s.Integrations) > 0 {
+			message = "No commands recorded here yet. Check again after your next session."
+		}
+		if !Enabled() {
+			message = "Gain logging is disabled by CTX_WIRE_GAIN=0."
+		}
+		fmt.Fprintf(&b, "\n%s\n", gt.Dim.Render(message))
 		return b.String()
 	}
 	b.WriteByte('\n')
 	fmt.Fprintf(&b, "%s\n", gt.Field("Total commands", gt.Number.Render(fmt.Sprintf("%d", s.Commands))))
 	fmt.Fprintf(&b, "%s\n", gt.Field("Raw bytes", gt.Number.Render(ui.HumanBytes(s.RawBytes))))
 	fmt.Fprintf(&b, "%s\n", gt.Field("Emitted bytes", gt.Number.Render(ui.HumanBytes(s.EmittedBytes))))
-	fmt.Fprintf(&b, "%s %s\n", gt.Field("Bytes saved", gt.Number.Render(ui.HumanBytes(s.SavedBytes))), gt.percent(s.SavingsPct()))
-	fmt.Fprintf(&b, "%s\n", gt.Field("Saved tokens", gt.Number.Render(humanTokens(approxTokens(s.SavedBytes)))))
-	fmt.Fprintf(&b, "%s %s\n", gt.Field("Efficiency", gt.bar(s.SavingsPct(), 28)), gt.percent(s.SavingsPct()))
+	if r := s.Recovery; r != (Recovery{}) {
+		fmt.Fprintf(&b, "%s  (%d full, %d targeted, %d missed)\n", gt.Field("Fetch cost", gt.Number.Render(ui.HumanBytes(r.Bytes))), r.Full, r.Targeted, r.Misses)
+	}
+	net := s.NetSavedBytes()
+	pct := netPercent(net, s.RawBytes)
+	fmt.Fprintf(&b, "%s\n", gt.Field("Net saved", gt.Number.Render(signedBytes(net))))
+	label, tokens := "Saved tokens", humanTokens(approxTokens(net))
+	if net < 0 {
+		label, tokens = "Token overhead", humanTokens(approxTokens(-net))
+	}
+	fmt.Fprintf(&b, "%s\n", gt.Field(label, gt.Number.Render(tokens)))
+	if s.RawBytes > 0 {
+		fmt.Fprintf(&b, "%s %s\n", gt.Field("Efficiency", gt.bar(pct, 28)), gt.percent(pct))
+	}
+	if len(s.ByAgent) > 0 {
+		fmt.Fprintf(&b, "\n%s\n", gt.Section.Render("Per Agent"))
+		rows := make([][]string, 0, len(s.ByAgent))
+		hasUnattributed := false
+		for _, st := range s.ByAgent {
+			label := st.Agent
+			if label == "" {
+				label = "(unattributed)"
+				hasUnattributed = true
+			}
+			rate := "-"
+			if st.RawBytes > 0 {
+				rate = gt.percentBare(netPercent(st.NetSavedBytes(), st.RawBytes))
+			}
+			rows = append(rows, []string{label, fmt.Sprint(st.Commands),
+				signedBytes(st.NetSavedBytes()), rate,
+				weekEfficiency(st.Activity.Prior), weekEfficiency(st.Activity.Week)})
+		}
+		b.WriteString(gt.agentTable(rows))
+		b.WriteByte('\n')
+		var adjustments []string
+		for _, st := range s.ByAgent {
+			if n := st.Activity.Week.Adaptive; n > 0 {
+				adjustments = append(adjustments, fmt.Sprintf("%s %d", st.Agent, n))
+			}
+		}
+		if len(adjustments) > 0 {
+			fmt.Fprintf(&b, "Kept more context after repeated fetches (last 7d) · %s\n", strings.Join(adjustments, ", "))
+		}
+		if hasUnattributed {
+			fmt.Fprintf(&b, "%s\n", gt.Dim.Render("Unattributed commands ran without a detectable agent."))
+		}
+	}
 	if len(s.ByProgram) > 0 {
-		fmt.Fprintf(&b, "\n%s\n", gt.Section.Render("By Program"))
+		fmt.Fprintf(&b, "\n%s\n", gt.Section.Render("By Program (gross)"))
 		maxSaved := maxProgramSaved(s.ByProgram)
 		limit := min(len(s.ByProgram), 10)
 		rows := make([][]string, 0, limit)
@@ -62,7 +116,7 @@ func FormatThemed(s *Summary, theme ui.Theme) string {
 		}
 	}
 	if len(s.BySource) > 0 {
-		fmt.Fprintf(&b, "\n%s\n", gt.Section.Render("By Source"))
+		fmt.Fprintf(&b, "\n%s\n", gt.Section.Render("By Source (gross)"))
 		var maxSaved int64
 		for _, st := range s.BySource {
 			if st.SavedBytes > maxSaved {
@@ -85,39 +139,23 @@ func FormatThemed(s *Summary, theme ui.Theme) string {
 		}
 		b.WriteString(gt.sourceTable(rows))
 		b.WriteByte('\n')
-		fmt.Fprintf(&b, "%s\n", gt.Dim.Render("hook = agent rewrite/plugin, shim = PATH shim, run = manual ctx-wire run"))
-	}
-	if len(s.ByAgent) > 0 {
-		fmt.Fprintf(&b, "\n%s\n", gt.Section.Render("Per Agent"))
-		var maxSaved int64
-		for _, st := range s.ByAgent {
-			if st.SavedBytes > maxSaved {
-				maxSaved = st.SavedBytes
-			}
-		}
-		rows := make([][]string, 0, len(s.ByAgent))
-		hasUnattributed := false
-		for _, st := range s.ByAgent {
-			label := st.Agent
-			if label == "" {
-				label = "(unattributed)"
-				hasUnattributed = true
-			}
-			rows = append(rows, []string{
-				label,
-				fmt.Sprintf("%d", st.Commands),
-				ui.HumanBytes(st.SavedBytes),
-				gt.percentBare(st.SavingsPct()),
-				gt.impact(st.SavedBytes, maxSaved, 18),
-			})
-		}
-		b.WriteString(gt.agentTable(rows))
-		b.WriteByte('\n')
-		if hasUnattributed {
-			fmt.Fprintf(&b, "%s\n", gt.Dim.Render("unattributed = agent unknown: run outside an agent hook, or the invoking agent was not detectable (codex sandbox: `ctx-wire init codex` fixes this; scripts can set CTX_WIRE_AGENT)"))
-		}
+		fmt.Fprintf(&b, "%s\n", gt.Dim.Render("hook = agent hook or plugin, shim = PATH shim, run = manual, mcp = MCP relay"))
 	}
 	return b.String()
+}
+
+func signedBytes(n int64) string {
+	if n < 0 {
+		return "-" + ui.HumanBytes(-n)
+	}
+	return ui.HumanBytes(n)
+}
+
+func weekEfficiency(w Window) string {
+	if w.RawBytes == 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%.1f%%", netPercent(w.NetBytes, w.RawBytes))
 }
 
 func programSavingsPct(st CommandStat) float64 {
@@ -226,11 +264,10 @@ func (t gainTheme) sourceTable(rows [][]string) string {
 		map[int]bool{1: true, 2: true, 3: true}, rows)
 }
 
-// agentTable renders the per-agent breakdown (Agent/Commands/Saved/Avg%/Impact),
-// right-aligning the numeric columns.
+// agentTable shows net savings and compares adjacent rolling weeks.
 func (t gainTheme) agentTable(rows [][]string) string {
-	return t.tableWith([]string{"Agent", "Commands", "Saved", "Avg%", "Impact"},
-		map[int]bool{1: true, 2: true, 3: true}, rows)
+	return t.tableWith([]string{"Agent", "Commands", "Net saved", "Net %", "Prev 7d", "Last 7d"},
+		map[int]bool{1: true, 2: true, 3: true, 4: true, 5: true}, rows)
 }
 
 func (t gainTheme) tableWith(headers []string, rightAlign map[int]bool, rows [][]string) string {

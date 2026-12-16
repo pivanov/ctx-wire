@@ -18,10 +18,12 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"ctx-wire/internal/agent"
 	"ctx-wire/internal/paths"
 	"ctx-wire/internal/scrub"
 )
@@ -155,6 +157,13 @@ func (s *Spool) openInDir(dir string) error {
 // (command failed or output was truncated); otherwise it is removed. It returns
 // the file path and ok=true only when a file was retained.
 func (s *Spool) Finalize(keep bool) (string, bool) {
+	return s.FinalizeFor(keep, "")
+}
+
+// FinalizeFor lets a later fetch charge the agent that received the hint, even
+// in a sandbox without process detection. Use the existing creation timestamp
+// as a local correlation ID. Neither the command nor its hash goes to feedback.
+func (s *Spool) FinalizeFor(keep bool, owner string) (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.opened {
@@ -180,6 +189,10 @@ func (s *Spool) Finalize(keep bool) (string, bool) {
 	if s.hasher != nil {
 		sum := hex.EncodeToString(s.hasher.Sum(nil)) // full 64-hex of the scrubbed bytes
 		dst := hashedName(s.path, sum)
+		if agent.IsKnown(owner) {
+			ts, _, _ := strings.Cut(filepath.Base(s.path), "_")
+			dst = filepath.Join(filepath.Dir(s.path), ts+"_cw1."+agent.Normalize(owner)+"_"+sum+".log")
+		}
 		if dst != s.path {
 			if err := os.Rename(s.path, dst); err != nil {
 				// Rename failed: keep the original name. Hint falls back to the path form
@@ -193,6 +206,25 @@ func (s *Spool) Finalize(keep bool) (string, bool) {
 	}
 	cleanup(filepath.Dir(s.path))
 	return s.path, true
+}
+
+// Origin accepts only the versioned form. Old spools remain fetchable.
+func Origin(path string) (owner string, id int64) {
+	ts, rest, _ := strings.Cut(filepath.Base(path), "_cw1.")
+	name, _, ok := strings.Cut(rest, "_")
+	n, err := strconv.ParseInt(ts, 10, 64)
+	if !ok || err != nil || n <= 0 || !agent.IsKnown(name) || hashFromName(path) == "" {
+		return "", 0
+	}
+	return name, n
+}
+
+// Handle returns the short, content-addressed handle for a finalized spool.
+func Handle(path string) string {
+	if hash := hashFromName(path); hash != "" {
+		return hash[:handleLen]
+	}
+	return ""
 }
 
 // Hint formats the recovery pointer appended to filtered output. When the spool
@@ -371,15 +403,25 @@ func hashFromName(path string) string {
 // Returns ok=false when nothing matches (evicted/unknown) or the prefix spans
 // distinct full hashes.
 func Resolve(hashPrefix string) (path string, ok bool) {
+	return ResolveFor(hashPrefix, "")
+}
+
+// ResolveFor prefers the caller's own copy when two agents received identical
+// bytes. Ambiguous prefixes across distinct hashes still fail.
+func ResolveFor(hashPrefix, owner string) (path string, ok bool) {
 	dirs, err := spoolDirs()
 	if err != nil {
 		return "", false
 	}
 	full := "" // the single full hash the prefix has resolved to so far
 	best := "" // newest matching path (filenames start with epoch nanos)
+	preferred := ""
 	for _, dir := range dirs {
 		entries, _ := os.ReadDir(dir)
 		for _, e := range entries {
+			if !e.Type().IsRegular() {
+				continue
+			}
 			h := hashFromName(e.Name())
 			if h == "" || !strings.HasPrefix(h, hashPrefix) {
 				continue
@@ -392,7 +434,15 @@ func Resolve(hashPrefix string) (path string, ok bool) {
 			if best == "" || e.Name() > filepath.Base(best) {
 				best = filepath.Join(dir, e.Name()) // lexically-greater basename == newer
 			}
+			if owner != "" && (preferred == "" || e.Name() > filepath.Base(preferred)) {
+				if ag, _ := Origin(e.Name()); ag == owner {
+					preferred = filepath.Join(dir, e.Name())
+				}
+			}
 		}
+	}
+	if preferred != "" {
+		return preferred, true
 	}
 	if best == "" {
 		return "", false // evicted or unknown

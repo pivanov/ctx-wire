@@ -3,6 +3,8 @@ package main
 import (
 	"path/filepath"
 	"testing"
+
+	"ctx-wire/internal/install"
 )
 
 // TestClaudeMCPConfigPath pins the per-config MCP path rule (verified on disk):
@@ -15,12 +17,12 @@ func TestClaudeMCPConfigPath(t *testing.T) {
 	t.Setenv("HOME", home)
 
 	def := filepath.Join(home, ".claude")
-	if got, want := claudeMCPConfigPath(def), filepath.Join(home, ".claude.json"); got != want {
+	if got, want := install.ClaudeMCPConfigPath(def), filepath.Join(home, ".claude.json"); got != want {
 		t.Errorf("default ~/.claude: got %q, want sibling %q", got, want)
 	}
 	for _, name := range []string{".claude-main", ".claude-ship"} {
 		dir := filepath.Join(home, name)
-		if got, want := claudeMCPConfigPath(dir), filepath.Join(dir, ".claude.json"); got != want {
+		if got, want := install.ClaudeMCPConfigPath(dir), filepath.Join(dir, ".claude.json"); got != want {
 			t.Errorf("custom %s: got %q, want in-dir %q", name, got, want)
 		}
 	}

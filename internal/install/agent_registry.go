@@ -165,6 +165,13 @@ var agentRegistry = []agentDescriptor{
 				}
 			}
 			if path, err := CodexConfigPath(); err == nil {
+				names, err := CodexSnapshotRelay(path, "", false)
+				if err != nil {
+					return err
+				}
+				for _, name := range names {
+					r.Removed = append(r.Removed, "codex MCP relay "+name)
+				}
 				// Remove the sandbox writable root before the agent-env key: the
 				// env block's cleanup treats any following non-blank line as
 				// "section not empty", so a ctx-wire sandbox block still wedged
