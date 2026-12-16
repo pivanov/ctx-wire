@@ -3,13 +3,11 @@ import {
   RiLinkedinBoxFill,
   RiTwitterXFill,
 } from "@remixicon/react";
-import { IconCheck, IconCopy, IconStarFilled } from "@tabler/icons-react";
-import { useCopy } from "../hooks/use-copy";
+import { IconArrowUp, IconStarFilled } from "@tabler/icons-react";
 import { BrandMark } from "./brand-mark";
 
 const REPO = "https://github.com/pivanov/ctx-wire";
 const X_PROFILE = "https://x.com/ctxwire";
-const INSTALL = "curl -fsSL https://ctx-wire.dev/install.sh | sh";
 
 // Backer logos: mono marks render as a mask silhouette (background-color:
 // currentColor clipped to the SVG) so they take the footer's muted color and
@@ -46,12 +44,10 @@ const SOCIALS = [
 ];
 
 export const Footer = () => {
-  const [copied, copy] = useCopy();
-
   return (
     <footer className="relative z-10 mt-flow border-t border-line-soft bg-linear-to-b from-transparent to-panel/60">
       <div className="mx-auto w-full max-w-stage px-gutter">
-        <div className="grid gap-10 py-12 lg:grid-cols-2 lg:items-center">
+        <div className="grid grid-cols-1 gap-10 py-12 lg:grid-cols-2 lg:items-center">
           <div>
             <div className="flex items-center gap-3.5">
               <img
@@ -104,30 +100,16 @@ export const Footer = () => {
               </span>
             </div>
             <p className="max-w-copy font-mono text-cap leading-relaxed text-label">
-              A small Go binary that sits between AI coding agents and the noisy
-              command output they pay tokens to read. Secrets-safe, with the
-              full log kept on disk.
+              One local binary for 14 coding agents. Connect each agent once,
+              work as usual and check your savings with{" "}
+              <code>ctx-wire gain</code>.
             </p>
-            <span className="mt-1 font-mono text-2xs uppercase tracking-caps text-dim">
-              Get started
-            </span>
-            <button
-              type="button"
-              onClick={() => copy(INSTALL)}
-              title="Click to copy"
-              className="no-scrollbar group inline-flex max-w-full items-center gap-3 overflow-x-auto rounded-card bg-screen px-4 py-2.5 font-mono text-2xs text-fg ring-1 ring-inset ring-line-soft transition-[box-shadow,transform] duration-150 ease-out hover:ring-green/40 motion-safe:active:scale-[0.98]"
+            <a
+              href="#setup"
+              className="inline-flex items-center gap-2 font-mono text-cap font-bold text-green hover:text-teal"
             >
-              <span className="select-none text-green">$</span>
-              <span className="whitespace-nowrap">{INSTALL}</span>
-              {copied ? (
-                <IconCheck size={14} className="shrink-0 text-green" />
-              ) : (
-                <IconCopy
-                  size={14}
-                  className="shrink-0 text-label transition-colors group-hover:text-green"
-                />
-              )}
-            </button>
+              Set up your agent <IconArrowUp size={15} />
+            </a>
             <div className="flex flex-wrap items-center gap-2">
               <a
                 href={REPO}

@@ -70,7 +70,7 @@ export const Stargazers = ({
           </>
         ) : (
           <>
-            Be the first to <span className="text-green">star</span> ctx-wire.
+            Find ctx-wire on <span className="text-green">GitHub.</span>
           </>
         )}
       </motion.h2>

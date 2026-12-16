@@ -32,26 +32,36 @@ export const TopBar = ({ installs, live, reports, stars, version }: TProps) => {
       transition={
         reduce ? undefined : { duration: 0.6, ease: [0.16, 1, 0.3, 1] }
       }
-      className="sticky top-0 z-20 flex h-14 items-center justify-between gap-4 bg-bg/20 px-gutter backdrop-blur-xl backdrop-saturate-150"
+      className="sticky top-0 z-20 flex h-16 items-center gap-3 border-b border-line-soft bg-bg/50 px-gutter backdrop-blur-xl backdrop-saturate-150"
     >
       <a
         href="#top"
         aria-label="ctx-wire home"
         className="flex items-center gap-2.5"
       >
-        <BrandMark size={26} />
-        <span className="font-mono text-sm font-bold tracking-tight text-fg">
+        <BrandMark size={30} />
+        <span className="font-mono text-base font-bold tracking-tight text-fg">
           ctx-wire
         </span>
-        <span className="hidden rounded-full bg-green/10 px-2 py-0.5 font-mono text-2xs uppercase tracking-wider text-green ring-1 ring-inset ring-green/25 sm:inline">
-          gain
-        </span>
       </a>
-
       <nav
-        aria-label="Primary"
-        className="flex items-center gap-2 font-mono text-cap"
+        aria-label="Sections"
+        className="ml-6 hidden gap-6 text-cap font-medium text-label lg:flex"
       >
+        <a href="#setup" className="hover:text-green">
+          Setup
+        </a>
+        <a href="#gain" className="hover:text-green">
+          Gain demo
+        </a>
+        <a href="#community" className="hover:text-green">
+          Community
+        </a>
+        <a href="#faq" className="hover:text-green">
+          FAQ
+        </a>
+      </nav>
+      <div className="ml-auto flex items-center gap-2 font-mono text-cap">
         {/* The stats pill renders only once telemetry is live. A visitor must
             never see "idle · installs 0": a loading state that reads as a dead
             project in the most prominent spot on the page. */}
@@ -81,17 +91,17 @@ export const TopBar = ({ installs, live, reports, stars, version }: TProps) => {
               live
             </span>
 
-            <span className="hidden h-3 w-px bg-line-soft sm:block" />
+            <span className="hidden h-3 w-px bg-line-soft md:block" />
             <span
               title="reported installs"
-              className="hidden items-center gap-1.5 sm:inline-flex"
+              className="hidden items-center gap-1.5 md:inline-flex"
             >
               <span className="text-label">installs</span>
               <span className="text-fg">{formatInt(installCount)}</span>
             </span>
             <span
               title="gain reports submitted"
-              className="hidden items-center gap-1.5 sm:inline-flex"
+              className="hidden items-center gap-1.5 md:inline-flex"
             >
               <span className="text-label">reports</span>
               <span className="text-fg">{formatInt(reportCount)}</span>
@@ -101,22 +111,11 @@ export const TopBar = ({ installs, live, reports, stars, version }: TProps) => {
 
         <motion.a
           {...(reduce ? {} : TACTILE)}
-          href="https://github.com/pivanov/ctx-wire"
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-fg ring-1 ring-inset ring-line-soft transition-colors hover:bg-green/10 hover:text-white"
-        >
-          <IconStarFilled size={13} className="text-yellow" />
-          {formatCompact(starCount)}
-        </motion.a>
-
-        <motion.a
-          {...(reduce ? {} : TACTILE)}
           href="https://x.com/ctxwire"
           target="_blank"
           rel="noreferrer"
           aria-label="ctx-wire on X"
-          className="inline-flex items-center rounded-full p-1.5 text-fg ring-1 ring-inset ring-line-soft transition-colors hover:bg-green/10 hover:text-white"
+          className="hidden items-center rounded-full p-2 sm:inline-flex text-fg ring-1 ring-inset ring-line-soft transition-colors hover:bg-green/10 hover:text-white"
         >
           <RiTwitterXFill size={15} />
         </motion.a>
@@ -129,9 +128,18 @@ export const TopBar = ({ installs, live, reports, stars, version }: TProps) => {
           className="inline-flex items-center gap-1.5 rounded-full bg-green/10 px-3 py-1.5 text-green ring-1 ring-inset ring-green/30 transition-colors hover:bg-green/20"
         >
           <RiGithubFill size={15} />
-          <span className="hidden sm:inline">GitHub</span>
+          <span className="sr-only sm:not-sr-only">GitHub</span>
+          {stars > 0 ? (
+            <>
+              <IconStarFilled size={12} className="ml-1 text-yellow" />
+              <span className="tabular-nums text-fg">
+                {formatCompact(starCount)}
+                <span className="sr-only"> stars</span>
+              </span>
+            </>
+          ) : null}
         </motion.a>
-      </nav>
+      </div>
     </motion.header>
   );
 };

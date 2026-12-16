@@ -5,12 +5,14 @@ import type { TImpactStats } from "../types";
 type TImpactState = {
   stats: TImpactStats;
   version: number;
+  unavailable: boolean;
 };
 
 export const useImpact = (): TImpactState => {
   const [state, setState] = useState<TImpactState>({
     stats: emptyStats,
     version: 0,
+    unavailable: false,
   });
 
   useEffect(() => {
@@ -18,13 +20,16 @@ export const useImpact = (): TImpactState => {
 
     const load = async () => {
       try {
-        const response = await fetch(IMPACT_ENDPOINT, { cache: "no-store" });
+        const response = await fetch(IMPACT_ENDPOINT, {
+          cache: "no-store",
+          signal: AbortSignal.timeout(12000),
+        });
         if (!response.ok) {
-          return;
+          throw new Error("Community totals unavailable");
         }
         const next = (await response.json()) as Partial<TImpactStats>;
         if (!next.totals || Number(next.totals.commands || 0) === 0) {
-          return;
+          throw new Error("Missing community totals");
         }
         if (cancelled) {
           return;
@@ -41,10 +46,15 @@ export const useImpact = (): TImpactState => {
               agents: next.agents || [],
             },
             version: changed ? prev.version + 1 : prev.version,
+            unavailable: false,
           };
         });
       } catch {
-        // Keep terminal numbers real-only. The globe has its own visual demo data.
+        if (!cancelled) {
+          setState((prev) =>
+            prev.unavailable ? prev : { ...prev, unavailable: true }
+          );
+        }
       }
     };
 

@@ -1,18 +1,35 @@
-import { useCallback, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-export const useCopy = (): [boolean, (text: string) => void] => {
-  const [copied, setCopied] = useState(false);
+type TCopyState = "idle" | "copied" | "manual";
+
+export const useCopy = () => {
+  const [state, setState] = useState<TCopyState>("idle");
   const refTimer = useRef<number | null>(null);
 
-  const copy = useCallback((text: string) => {
-    void navigator.clipboard?.writeText(text).then(() => {
-      setCopied(true);
+  useEffect(
+    () => () => {
       if (refTimer.current !== null) {
         window.clearTimeout(refTimer.current);
       }
-      refTimer.current = window.setTimeout(() => setCopied(false), 1400);
-    });
-  }, []);
+    },
+    []
+  );
 
-  return [copied, copy];
+  const copy = async (command: string, element: HTMLElement | null) => {
+    if (refTimer.current !== null) {
+      window.clearTimeout(refTimer.current);
+    }
+    try {
+      await navigator.clipboard.writeText(command);
+      setState("copied");
+      refTimer.current = window.setTimeout(() => setState("idle"), 1600);
+    } catch {
+      const selection = window.getSelection();
+      if (element && selection) {
+        selection.selectAllChildren(element);
+      }
+      setState("manual");
+    }
+  };
+  return [state, copy] as const;
 };

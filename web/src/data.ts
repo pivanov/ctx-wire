@@ -14,6 +14,15 @@ export const COMMUNITY_ENDPOINT =
 // while the tab is hidden, so only a visible tab ever hits the endpoint.
 export const POLL_MS = 30000;
 
+// Measured with 0.1.77 on a generated pricing.go with 500 functions.
+// The preview includes stderr (outline and fetch handle). The public
+// telemetry endpoint never gets individual recovery measurements.
+export const FILE_EXAMPLE = {
+  raw: 45_777,
+  preview: 3_779,
+  symbol: 115,
+} as const;
+
 // USD per 1M tokens for the site-side savings estimate (the CLI sends tokens,
 // never dollars). Swappable; always shown as a labeled estimate.
 export const TOKEN_PRICE_PER_M = 3;

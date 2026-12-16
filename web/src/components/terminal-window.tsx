@@ -39,7 +39,7 @@ export const TerminalWindow = ({ stats }: TProps) => {
 
   return (
     <motion.section
-      aria-label="ctx-wire gain terminal"
+      aria-label="Community totals before fetches"
       variants={reduce ? undefined : fadeUp}
       initial={reduce ? undefined : "hidden"}
       whileInView="visible"
@@ -55,7 +55,7 @@ export const TerminalWindow = ({ stats }: TProps) => {
 
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 font-mono text-2xs text-chrome">
           <span className="text-green">›_</span>
-          ctx-wire gain
+          ctx-wire · community
         </div>
       </header>
 
@@ -65,18 +65,8 @@ export const TerminalWindow = ({ stats }: TProps) => {
         {live ? null : <ConnectingState />}
         <div
           className={`relative z-10 m-0 w-full font-mono text-term text-fg ${live ? "" : "hidden"}`}
-          aria-live="polite"
         >
-          <div className="mb-1 whitespace-pre">
-            <span className="text-green">🚀</span> ctx-wire gain
-          </div>
-          <div className="mb-3 whitespace-pre font-bold">
-            <span className="text-green">ctx-wire gain</span>
-            <span className="text-label">: summary</span>
-          </div>
-          <div className="mb-5 border-t border-line-soft" />
-
-          <dl className="m-0 mb-6 grid gap-0.5">
+          <dl className="m-0 mb-6 grid gap-1">
             <Summary
               label="Total commands"
               value={formatInt(commands)}
@@ -93,22 +83,22 @@ export const TerminalWindow = ({ stats }: TProps) => {
               tone="text-cyan"
             />
             <Summary
-              label="Bytes saved"
+              label="Gross savings"
               value={formatBytes(saved)}
               suffix={`(${pct.toFixed(1)}%)`}
               tone="text-green"
             />
             <Summary
-              label="Saved tokens"
+              label="Est. tokens saved"
               value={formatTokens(tokens)}
               tone="text-cyan"
             />
-            <div className="flex items-baseline gap-4">
-              <dt className="m-0 w-36 shrink-0 text-label sm:w-44">
+            <div className="flex items-baseline gap-1 sm:gap-4">
+              <dt className="m-0 w-28 shrink-0 text-label sm:w-44">
                 Efficiency:
               </dt>
               <dd className="m-0 flex min-w-0 items-baseline gap-2.5">
-                <Meter value={pct} width={28} />
+                <Meter value={pct} width={20} />
                 {/* Brand exception: the headline percent stays green even in the
                     30-70 band where the CLI would render yellow. */}
                 <span className="text-green">({pct.toFixed(1)}%)</span>
@@ -117,9 +107,12 @@ export const TerminalWindow = ({ stats }: TProps) => {
           </dl>
 
           <div className="mb-2 whitespace-pre font-bold text-green">
-            By Program
+            By program
           </div>
-          <table className="program-table">
+          <table
+            className="program-table"
+            aria-label="Community savings by program"
+          >
             <thead>
               <tr>
                 <th>#</th>
@@ -142,7 +135,7 @@ export const TerminalWindow = ({ stats }: TProps) => {
             </tbody>
           </table>
           {moreCount > 0 ? (
-            <div className="mt-3 whitespace-pre text-dim">
+            <div className="mt-3 whitespace-pre text-label">
               ... {formatInt(moreCount)} more programs
             </div>
           ) : null}
@@ -161,7 +154,7 @@ const pctTone = (v: number): string => {
   if (v >= 30) {
     return "text-yellow";
   }
-  return "text-dim";
+  return "text-label";
 };
 
 const Summary = ({
@@ -178,8 +171,8 @@ const Summary = ({
   value: string;
 }) => {
   return (
-    <div className="flex items-baseline gap-4">
-      <dt className="m-0 w-36 shrink-0 text-label sm:w-44">{label}:</dt>
+    <div className="flex items-baseline gap-1 sm:gap-4">
+      <dt className="m-0 w-28 shrink-0 text-label sm:w-44">{label}:</dt>
       <dd className="m-0">
         <span className={tone}>{value}</span>
         {suffix ? <span className={suffixTone ?? tone}> {suffix}</span> : null}
@@ -225,12 +218,8 @@ const ConnectingState = () => {
       className="relative z-10 m-0 w-full font-mono text-term text-fg"
       aria-live="polite"
     >
-      <div className="mb-1 whitespace-pre">
-        <span className="text-green">🚀</span> ctx-wire gain
-      </div>
-      <div className="mb-3 whitespace-pre">
-        <span className="font-bold text-green">ctx-wire gain</span>
-        <span className="text-label">: connecting to telemetry</span>
+      <div className="mb-3 text-label">
+        Loading community totals
         <span className="ctx-cursor ml-1 inline-block h-3 w-1.5 bg-green/70 align-middle" />
       </div>
       <div className="mb-5 border-t border-line-soft" />
@@ -241,7 +230,10 @@ const ConnectingState = () => {
           ["w-32", "w-20"],
           ["w-40", "w-28"],
         ].map(([labelW, valueW]) => (
-          <div key={`${labelW}-${valueW}`} className="flex items-center gap-6">
+          <div
+            key={`${labelW}-${valueW}`}
+            className="flex items-center gap-3 sm:gap-6"
+          >
             <span className={`shimmer h-3 ${labelW}`} />
             <span className={`shimmer h-3 ${valueW}`} />
           </div>
@@ -273,7 +265,7 @@ const Meter = ({
           at this font size, so the replica keeps the denser glyph (the "hard"
           green bar is part of the site's look). */}
       <span className="text-green">{"▓".repeat(filled)}</span>
-      <span className="text-dim">{"░".repeat(width - filled)}</span>
+      <span className="text-label/60">{"░".repeat(width - filled)}</span>
     </span>
   );
 };
